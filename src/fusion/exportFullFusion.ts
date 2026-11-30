@@ -1,4 +1,8 @@
 import { fuse, type FuseOptions } from '@/fusion/fuse';
+import {
+  DEFAULT_MASK_POST_PROCESS_STAGE,
+  type MaskPostProcessStage,
+} from '@/fusion/maskPostProcessStage';
 import type { FusionParams, NormalizedPoint } from '@/types';
 import { encodeToCacheJpeg, saveImageToGallery, shareCacheFile } from '@/imaging/saveImage';
 import { loadImage } from '@/imaging/loadImage';
@@ -13,6 +17,7 @@ export type ExportFusionOpts = {
   onProgress?: (stage: string) => void;
   subjectPoint?: NormalizedPoint;
   orientation?: unknown;
+  maskPostProcess?: MaskPostProcessStage;
 };
 
 /** 保存ボタンと同じ：フル解像度で fuse → 再読込 → JPEG エンコード */
@@ -24,6 +29,7 @@ export async function exportFullFusionToCache(opts: ExportFusionOpts): Promise<s
     saveDebug: false,
     subjectPoint: opts.subjectPoint,
     orientation: opts.orientation,
+    maskPostProcess: opts.maskPostProcess ?? DEFAULT_MASK_POST_PROCESS_STAGE,
   });
   const loaded = await loadImage(full.imageUri);
   return encodeToCacheJpeg(loaded.image, opts.forceMask ? `passthrough-${opts.forceMask}` : 'export');

@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useIsFocused } from 'expo-router';
 import { fuse, type FuseOptions } from '@/fusion/fuse';
 import { loadImage } from '@/imaging/loadImage';
 import { useAppState } from '@/state/AppState';
 import { PREVIEW_FUSION_LONG_SIDE } from '@/config/constants';
+import { DEFAULT_MASK_POST_PROCESS_STAGE } from '@/fusion/maskPostProcessStage';
 import type { FusionParams, FusionResult } from '@/types';
 
 export function useFusionRunner(
@@ -10,9 +12,10 @@ export function useFusionRunner(
   farUri: string | undefined,
   params: FusionParams,
   previewOnly: boolean,
-  extra?: Pick<FuseOptions, 'referenceUriForPsnr'>,
+  extra?: Pick<FuseOptions, 'referenceUriForPsnr' | 'maskPostProcess'>,
 ) {
   const { state, dispatch } = useAppState();
+  const focused = useIsFocused();
   const [result, setResult] = useState<FusionResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [stage, setStage] = useState<string>('');
@@ -20,6 +23,7 @@ export function useFusionRunner(
   const runId = useRef(0);
   // `extra` は呼び出し側で毎レンダー新しいオブジェクトになるため、値だけを依存に使う
   const referenceUriForPsnr = extra?.referenceUriForPsnr;
+  const maskPostProcess = extra?.maskPostProcess ?? DEFAULT_MASK_POST_PROCESS_STAGE;
   const manualMaskUri = state.manualMaskUri;
   const subjectPoint = state.fusionSource?.nearPoint;
   const imageOrientation = state.fusionSource?.nearOrientation;
@@ -45,6 +49,8 @@ export function useFusionRunner(
         manualMask,
         subjectPoint,
         orientation: imageOrientation,
+        preloadNearBeforeFusion: state.captureSettings.preloadNearBeforeFusion,
+        maskPostProcess,
       });
       if (id === runId.current) {
         setResult(fr);
@@ -66,15 +72,28 @@ export function useFusionRunner(
     manualMaskUri,
     subjectPoint,
     imageOrientation,
+    state.captureSettings.preloadNearBeforeFusion,
+    maskPostProcess,
     dispatch,
   ]);
 
   useEffect(() => {
+    // スタック下に残った結果画面が、再撮影後の fusionSource 更新でプリロードを先食いしない
+    if (!focused) {
+      runId.current += 1;
+      setRunning(false);
+      setStage('');
+      return undefined;
+    }
     const t = setTimeout(() => {
       void run();
     }, previewOnly ? 120 : 0);
-    return () => clearTimeout(t);
-  }, [run, previewOnly]);
+    return () => {
+      clearTimeout(t);
+      runId.current += 1;
+      setRunning(false);
+    };
+  }, [run, previewOnly, focused]);
 
   return { result, error, stage, running, rerun: run };
 }

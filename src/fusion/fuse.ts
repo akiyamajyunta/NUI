@@ -3,23 +3,33 @@ import {
   ColorType,
   Skia,
   type SkImage,
-  type SkShader,
 } from '@shopify/react-native-skia';
-import type { FusionParams, FusionResult, MaskDiagnostics, NormalizedPoint, ScaleCorrectionReport } from '@/types';
+import type {
+  FusionLoadDetail,
+  FusionParams,
+  FusionResult,
+  MaskDiagnostics,
+  MaskOverrideReport,
+  MaskSilhouetteReport,
+  NormalizedPoint,
+  PostScaleTranslationProbe,
+  ScaleCorrectionReport,
+} from '@/types';
 import { loadImage } from '@/imaging/loadImage';
-import { resizeSkImage, imageShaderBilinear, imageShaderForFar } from '@/imaging/downscale';
+import { resizeSkImage } from '@/imaging/downscale';
 import { fitLongSide } from '@/imaging/fitLongSide';
 import { fusionPixelSize } from '@/imaging/fusionOutputSize';
 import { encodeToCacheJpeg } from '@/imaging/saveImage';
 import { colorCorrectionFromMeans, IDENTITY_COLOR } from '@/imaging/colorStats';
 import { readRgbMeans, readGrayFromSkImage } from '@/imaging/imagePixels';
 import { computePsnr } from '@/perf/psnr';
-import { buildSharpnessMap, blurSingleChannel, windowRadiusToSigma } from '@/fusion/sharpness';
+import { buildSharpnessMap, blurSingleChannel } from '@/fusion/sharpness';
 import {
   boxBlurGray,
   estimateAppliedScale,
   finalizeScaleEstimate,
   runCoarseScaleSearch,
+  type GrayScalePair,
   SCALE_ADOPT_MAX_DEFAULT,
   SCALE_ADOPT_MIN_DEFAULT,
   SCALE_DIAG_BLUR_RADIUS_PX,
@@ -28,18 +38,32 @@ import {
   SCALE_FINE_ADOPT_MIN_NCC,
   SCALE_MIN_GAIN,
 } from '@/perf/alignScaleDiagnosticCore';
-import { effectiveThreshold, maskDiagnosticsFromEncoded } from '@/fusion/maskCore';
-import { MASK_FILL_SKSL, MASK_RAW_SKSL } from '@/fusion/shaders/mask';
-import { BLEND_SKSL } from '@/fusion/shaders/blend';
 import {
-  MASK_EPS,
-  MASK_FILL_BLUR_RADIUS,
-  MASK_FILL_FALLBACK,
-  MASK_FILL_PRIOR,
-  MASK_LOW_TEXTURE_HI,
-  MASK_LOW_TEXTURE_LO,
-  SHARPNESS_LAP_MAX,
-} from '@/config/constants';
+  emptyImageLoadTiming,
+  logLoadIfSlow,
+  msSinceLastCapture,
+  readJsHeapBytes,
+  emptyNearPreloadDiagnostic,
+} from '@/perf/loadDetail';
+import {
+  describePreloadUnusedReason,
+  getNearPreloadTraceSnapshot,
+} from '@/imaging/nearPreload';
+import { resolveNearForFusion } from '@/imaging/resolveNearForFusion';
+import { searchPostScaleTranslation } from '@/perf/postScaleTranslation';
+import { maskDiagnosticsFromEncoded } from '@/fusion/maskCore';
+import { fillSmallHolesInMask } from '@/fusion/maskHoleFill';
+import { morphCloseMask } from '@/fusion/maskMorphClose';
+import { applyMaskOverride } from '@/fusion/maskOverride';
+import { applyMaskSilhouetteInterior } from '@/fusion/maskSilhouette';
+import { renderMaskThroughFill } from '@/fusion/maskRenderStages';
+import { blendImages } from '@/fusion/blendPass';
+import {
+  DEFAULT_MASK_POST_PROCESS_STAGE,
+  maskPostProcessForStage,
+  type MaskPostProcessRuntime,
+  type MaskPostProcessStage,
+} from '@/fusion/maskPostProcessStage';
 import { logError } from '@/util/log';
 
 export type FuseProgress = (stage: string) => void;
@@ -57,6 +81,12 @@ export type FuseOptions = {
    * Skia が EXIF を適用済みで、ここから角度を足すと二重回転になる。
    */
   orientation?: unknown;
+  /** 撮影後に NEAR を事前読込済みなら合成で再利用 */
+  preloadNearBeforeFusion?: boolean;
+  /** マスク後処理の切り分け段階（未指定時は既定 C） */
+  maskPostProcess?: MaskPostProcessStage;
+  /** 段階より優先（旧設定比較など診断専用） */
+  maskPostProcessRuntime?: MaskPostProcessRuntime;
 };
 
 function makeUniformMask(w: number, h: number, value: number): SkImage {
@@ -69,17 +99,6 @@ function makeUniformMask(w: number, h: number, value: number): SkImage {
   const img = surface.makeImageSnapshot();
   surface.dispose();
   return img;
-}
-
-function drawShaderToImage(shader: SkShader, w: number, h: number): SkImage {
-  const surface = Skia.Surface.MakeOffscreen(w, h);
-  if (!surface) throw new Error('mask surface failed');
-  const paint = Skia.Paint();
-  paint.setShader(shader);
-  surface.getCanvas().drawPaint(paint);
-  const out = surface.makeImageSnapshot();
-  surface.dispose();
-  return out;
 }
 
 /** 診断用: 鮮鋭度マップ S_near・S_far と正規化差 d の値域 */
@@ -98,99 +117,95 @@ function readMaskDiagnostics(sharpNear: SkImage, sharpFar: SkImage): MaskDiagnos
   return maskDiagnosticsFromEncoded(nearBytes, farBytes, w * h, 4);
 }
 
+type MaskPostTimings = Pick<
+  import('@/types').FusionTimings,
+  'maskLowTextureFillMs' | 'maskHoleFillMs' | 'maskMorphCloseMs' | 'maskOverrideMs' | 'maskSilhouetteMs'
+>;
+
 function renderMask(
   sharpNear: SkImage,
   sharpFar: SkImage,
+  nearWork: SkImage,
+  farWork: SkImage,
   params: FusionParams,
-): SkImage {
-  const w = sharpNear.width();
-  const h = sharpNear.height();
+  maskRuntime: MaskPostProcessRuntime,
+  subjectPoint?: NormalizedPoint,
+): {
+  mask: SkImage;
+  post: MaskPostTimings;
+  override: MaskOverrideReport | null;
+  silhouette: MaskSilhouetteReport | null;
+} {
+  const post: MaskPostTimings = {
+    maskLowTextureFillMs: 0,
+    maskHoleFillMs: 0,
+    maskMorphCloseMs: 0,
+    maskOverrideMs: 0,
+    maskSilhouetteMs: 0,
+  };
+  const { mask: filled, raw, fillMs } = renderMaskThroughFill(sharpNear, sharpFar, params, maskRuntime);
+  post.maskLowTextureFillMs = fillMs;
+  let mask = filled;
+  let override: MaskOverrideReport | null = null;
+  if (params.maskConnectedOverride && subjectPoint) {
+    const applied = applyMaskOverride(
+      mask,
+      nearWork,
+      farWork,
+      sharpNear,
+      sharpFar,
+      raw,
+      subjectPoint,
+      params,
+    );
+    mask = applied.mask;
+    override = {
+      ms: applied.report.ms,
+      overrideRatio: applied.report.overrideRatio,
+      floodCount: applied.report.floodCount,
+      colorFixCount: applied.report.colorFixCount,
+      floodRejectPct: applied.report.floodRejectPct,
+    };
+    post.maskOverrideMs = applied.report.ms;
+  }
 
-  // パス1: 正規化差による判定 m0 と、テクスチャの確からしさ c
-  const rawEffect = Skia.RuntimeEffect.Make(MASK_RAW_SKSL);
-  if (!rawEffect) throw new Error('mask SkSL compile failed');
-  const raw = drawShaderToImage(
-    rawEffect.makeShaderWithChildren(
-      [
-        effectiveThreshold(params.threshold),
-        params.nearBias,
-        params.haloShrink,
-        MASK_EPS,
-        MASK_LOW_TEXTURE_LO,
-        MASK_LOW_TEXTURE_HI,
-        SHARPNESS_LAP_MAX,
-      ],
-      [imageShaderBilinear(sharpNear, w, h), imageShaderBilinear(sharpFar, w, h)],
-    ),
-    w,
-    h,
-  );
-
-  // パス2: 低テクスチャ領域を、広い半径でぼかした値で補う
-  const wide = blurSingleChannel(raw, windowRadiusToSigma(MASK_FILL_BLUR_RADIUS));
-  const fillEffect = Skia.RuntimeEffect.Make(MASK_FILL_SKSL);
-  if (!fillEffect) throw new Error('mask fill SkSL compile failed');
-  let mask = drawShaderToImage(
-    fillEffect.makeShaderWithChildren(
-      [MASK_FILL_PRIOR, MASK_FILL_FALLBACK],
-      [imageShaderBilinear(raw, w, h), imageShaderBilinear(wide, w, h)],
-    ),
-    w,
-    h,
-  );
+  let silhouette: MaskSilhouetteReport | null = null;
+  if (params.maskSilhouetteEnabled && subjectPoint) {
+    const sil = applyMaskSilhouetteInterior(mask, subjectPoint, params);
+    mask = sil.mask;
+    silhouette = sil.report;
+    post.maskSilhouetteMs = sil.report.ms;
+  }
 
   if (params.maskBlurRadius > 0) {
     mask = blurSingleChannel(mask, params.maskBlurRadius);
   }
-  return mask;
+  if (maskRuntime.holeFillEnabled) {
+    const tHole = performance.now();
+    mask = fillSmallHolesInMask(mask);
+    post.maskHoleFillMs = performance.now() - tHole;
+  }
+  if (maskRuntime.morphCloseEnabled) {
+    const tClose = performance.now();
+    mask = morphCloseMask(mask);
+    post.maskMorphCloseMs = performance.now() - tClose;
+  }
+  return { mask, post, override, silhouette };
 }
 
-function blendImages(
-  near: SkImage,
-  far: SkImage,
-  mask: SkImage,
-  params: FusionParams,
-  colorGain: [number, number, number],
-  colorBias: [number, number, number],
-  align: { dx: number; dy: number },
-  farScale: number,
-): SkImage {
-  const effect = Skia.RuntimeEffect.Make(BLEND_SKSL);
-  if (!effect) throw new Error('blend SkSL compile failed');
-  const w = near.width();
-  const h = near.height();
-  const mw = mask.width();
-  const mh = mask.height();
-  const shader = effect.makeShaderWithChildren(
-    [
-      align.dx,
-      align.dy,
-      farScale,
-      w / 2,
-      h / 2,
-      mw / w,
-      mh / h,
-      colorGain[0],
-      colorGain[1],
-      colorGain[2],
-      colorBias[0],
-      colorBias[1],
-      colorBias[2],
-    ],
-    [
-      imageShaderBilinear(near, w, h),
-      imageShaderForFar(far, farScale),
-      imageShaderBilinear(mask, mw, mh),
-    ],
-  );
-  const surface = Skia.Surface.MakeOffscreen(w, h);
-  if (!surface) throw new Error('blend surface failed');
-  const paint = Skia.Paint();
-  paint.setShader(shader);
-  surface.getCanvas().drawPaint(paint);
-  const out = surface.makeImageSnapshot();
-  surface.dispose();
-  return out;
+function grayPairAtLongSide(
+  nearImg: SkImage,
+  farImg: SkImage,
+  outW: number,
+  outH: number,
+  longSide: number,
+): GrayScalePair {
+  const size = fitLongSide(outW, outH, longSide);
+  let grayNear = readGrayFromSkImage(nearImg, longSide);
+  let grayFar = readGrayFromSkImage(farImg, longSide);
+  grayNear = boxBlurGray(grayNear, size.width, size.height, SCALE_DIAG_BLUR_RADIUS_PX);
+  grayFar = boxBlurGray(grayFar, size.width, size.height, SCALE_DIAG_BLUR_RADIUS_PX);
+  return { grayNear, grayFar, w: size.width, h: size.height };
 }
 
 export async function fuse(
@@ -201,6 +216,9 @@ export async function fuse(
   outputLongSide?: number,
   options?: FuseOptions,
 ): Promise<FusionResult> {
+  const maskPostProcess =
+    options?.maskPostProcessRuntime ??
+    maskPostProcessForStage(options?.maskPostProcess ?? DEFAULT_MASK_POST_PROCESS_STAGE);
   const t0 = performance.now();
   let loadMs = 0;
   let alignMs = 0;
@@ -210,10 +228,51 @@ export async function fuse(
 
   onProgress?.('読込');
   const tLoad = performance.now();
+  const fuseLoadStartAt = tLoad;
+  const memoryBeforeBytes = readJsHeapBytes();
+  const msFromCaptureToLoadStart = msSinceLastCapture(fuseLoadStartAt);
+  const msSincePreviousCapture = msFromCaptureToLoadStart;
+  const preloadEnabled = options?.preloadNearBeforeFusion === true;
+  const nearPreload = emptyNearPreloadDiagnostic();
+  nearPreload.enabled = preloadEnabled;
+
   // loadImage の内部ステージ名（decode/ready）は画面に出さない
-  const nearLoaded = await loadImage(nearUri);
-  const farLoaded = await loadImage(farUri);
+  const nearResolve = await resolveNearForFusion(
+    nearUri,
+    fuseLoadStartAt,
+    preloadEnabled,
+    options?.orientation,
+  );
+  const nearLoaded = nearResolve.loaded;
+  const preloadTrace = getNearPreloadTraceSnapshot();
+  Object.assign(nearPreload, preloadTrace);
+  if (!preloadEnabled) {
+    nearPreload.consumeState = 'disabled';
+  } else if (nearResolve.preloadUsed) {
+    nearPreload.used = true;
+    nearPreload.totalMs = nearResolve.preloadTotalMs;
+    nearPreload.completedBeforeFuse = nearResolve.preloadCompletedBeforeFuse;
+    if (nearResolve.preloadCompletedBeforeFuse) {
+      nearPreload.estimatedLoadSavedMs = nearLoaded.loadTiming?.readMs ?? null;
+    }
+    nearPreload.unusedReason = null;
+  } else {
+    nearPreload.unusedReason =
+      describePreloadUnusedReason(true, false, preloadTrace) ?? preloadTrace.unusedReason;
+  }
+  const farLoaded = await loadImage(farUri, undefined, undefined, { role: 'far' });
+  const memoryAfterBytes = readJsHeapBytes();
   loadMs = performance.now() - tLoad;
+  const loadDetail: FusionLoadDetail = {
+    near: nearLoaded.loadTiming ?? emptyImageLoadTiming(),
+    far: farLoaded.loadTiming ?? emptyImageLoadTiming(),
+    memoryBeforeBytes,
+    memoryAfterBytes,
+    msSincePreviousCapture,
+    msFromCaptureToLoadStart,
+    nearPreload,
+  };
+  logLoadIfSlow(loadMs, loadDetail);
 
   if (nearLoaded.orientation !== farLoaded.orientation) {
     throw new Error('2枚の向きが一致しません');
@@ -264,20 +323,13 @@ export async function fuse(
     adoptMax: SCALE_ADOPT_MAX_DEFAULT,
     fineAdoptMinNcc: SCALE_FINE_ADOPT_MIN_NCC,
   };
+  const subjectDisplay = options?.subjectPoint ?? { x: 0.5, y: 0.45 };
+  let coarsePair: GrayScalePair | null = null;
+  let finePair: GrayScalePair | null = null;
   if (scaleCorrection.mode !== 'off') {
     onProgress?.('拡大率');
-    const subjectDisplay = options?.subjectPoint ?? { x: 0.5, y: 0.45 };
-    const coarseSize = fitLongSide(outW, outH, SCALE_COARSE_LONG_SIDE);
-    let grayNearC = readGrayFromSkImage(nearImg, SCALE_COARSE_LONG_SIDE);
-    let grayFarC = readGrayFromSkImage(farImg, SCALE_COARSE_LONG_SIDE);
-    grayNearC = boxBlurGray(grayNearC, coarseSize.width, coarseSize.height, SCALE_DIAG_BLUR_RADIUS_PX);
-    grayFarC = boxBlurGray(grayFarC, coarseSize.width, coarseSize.height, SCALE_DIAG_BLUR_RADIUS_PX);
-    const coarsePair = {
-      grayNear: grayNearC,
-      grayFar: grayFarC,
-      w: coarseSize.width,
-      h: coarseSize.height,
-    };
+    coarsePair = grayPairAtLongSide(nearImg, farImg, outW, outH, SCALE_COARSE_LONG_SIDE);
+    finePair = grayPairAtLongSide(nearImg, farImg, outW, outH, SCALE_ESTIMATE_LONG_SIDE);
     const tScale = performance.now();
     const fixedScale = params.scaleFixed;
     const minGain = params.scaleMinGain ?? SCALE_MIN_GAIN;
@@ -293,27 +345,14 @@ export async function fuse(
     let est;
     if (scaleCorrection.mode === 'estimate') {
       const coarseResult = runCoarseScaleSearch(coarsePair, subjectDisplay);
-      let finePair: typeof coarsePair | null = null;
-      if (
-        coarseResult.coarseBest.scale >= adoptMin &&
-        coarseResult.coarseBest.scale <= adoptMax
-      ) {
-        const fineSize = fitLongSide(outW, outH, SCALE_ESTIMATE_LONG_SIDE);
-        let grayNearF = readGrayFromSkImage(nearImg, SCALE_ESTIMATE_LONG_SIDE);
-        let grayFarF = readGrayFromSkImage(farImg, SCALE_ESTIMATE_LONG_SIDE);
-        grayNearF = boxBlurGray(grayNearF, fineSize.width, fineSize.height, SCALE_DIAG_BLUR_RADIUS_PX);
-        grayFarF = boxBlurGray(grayFarF, fineSize.width, fineSize.height, SCALE_DIAG_BLUR_RADIUS_PX);
-        finePair = {
-          grayNear: grayNearF,
-          grayFar: grayFarF,
-          w: fineSize.width,
-          h: fineSize.height,
-        };
-      }
+      const fineForScale =
+        coarseResult.coarseBest.scale >= adoptMin && coarseResult.coarseBest.scale <= adoptMax
+          ? finePair
+          : null;
       est = finalizeScaleEstimate(
         coarseResult,
         coarsePair,
-        finePair,
+        fineForScale,
         subjectDisplay,
         finalizeOpts,
         tScale,
@@ -332,6 +371,19 @@ export async function fuse(
     alignMs = est.ms;
   }
   const farScale = scaleCorrection.appliedScale;
+  let postScaleTranslation: PostScaleTranslationProbe | null = null;
+  if (scaleCorrection.mode !== 'off' && coarsePair && finePair) {
+    postScaleTranslation = searchPostScaleTranslation({
+      coarse: coarsePair,
+      fine: finePair,
+      subjectDisplay,
+      appliedScale: farScale,
+      outputWidth: outW,
+      outputHeight: outH,
+      minGain: params.translationMinGain ?? 0.003,
+    });
+    alignMs += postScaleTranslation.ms;
+  }
 
   const work = fitLongSide(outW, outH, params.workLongSide);
   const nearWork = resizeSkImage(nearImg, work.width, work.height);
@@ -344,6 +396,15 @@ export async function fuse(
   let sNear: SkImage | undefined;
   let sFar: SkImage | undefined;
   let mask: SkImage;
+  let maskPost: MaskPostTimings = {
+    maskLowTextureFillMs: 0,
+    maskHoleFillMs: 0,
+    maskMorphCloseMs: 0,
+    maskOverrideMs: 0,
+    maskSilhouetteMs: 0,
+  };
+  let maskOverride: MaskOverrideReport | null = null;
+  let maskSilhouette: MaskSilhouetteReport | null = null;
   if (options?.forceMask) {
     const v = options.forceMask === 'near' ? 1 : 0;
     mask = makeUniformMask(workW, workH, v);
@@ -361,7 +422,19 @@ export async function fuse(
   } else {
     sNear = buildSharpnessMap(nearWork, params.sharpWindowRadius);
     sFar = buildSharpnessMap(farWork, params.sharpWindowRadius);
-    mask = renderMask(sNear, sFar, params);
+    const rendered = renderMask(
+      sNear,
+      sFar,
+      nearWork,
+      farWork,
+      params,
+      maskPostProcess,
+      options?.subjectPoint,
+    );
+    mask = rendered.mask;
+    maskPost = rendered.post;
+    maskOverride = rendered.override;
+    maskSilhouette = rendered.silhouette;
   }
   sharpnessMs = performance.now() - tSharp;
 
@@ -385,6 +458,10 @@ export async function fuse(
       color.bias,
       alignOffset,
       farScale,
+      {
+        dx: postScaleTranslation?.appliedDx ?? 0,
+        dy: postScaleTranslation?.appliedDy ?? 0,
+      },
     );
   } catch (e) {
     logError('fusion', 'blend failed', e);
@@ -438,7 +515,15 @@ export async function fuse(
     imageUri,
     width: outW,
     height: outH,
-    timings: { loadMs, alignMs, sharpnessMs, blendMs, encodeMs, totalMs },
+    timings: {
+      loadMs,
+      alignMs,
+      sharpnessMs,
+      blendMs,
+      encodeMs,
+      totalMs,
+      ...maskPost,
+    },
     alignOffset,
     alignEstimatedOffset,
     alignOffsetApplied,
@@ -448,5 +533,10 @@ export async function fuse(
     maskDiagnostics,
     psnrDb,
     scaleCorrection,
+    postScaleTranslation,
+    loadDetail,
+    maskPostProcess,
+    maskOverride,
+    maskSilhouette,
   };
 }

@@ -6,6 +6,7 @@ import {
   maskDiagnosticsFromEncoded,
   normalizedDiff,
   rawMaskValue,
+  smoothstep,
   textureConfidence,
 } from '@/fusion/maskCore';
 import {
@@ -51,15 +52,16 @@ describe('rawMaskValue（既定パラメータ）', () => {
   });
 
   it('nearBias は正規化後の値として効く', () => {
-    const base = rawMaskValue(0.05, 0.05, { ...P, nearBias: 0 });
-    const biased = rawMaskValue(0.05, 0.05, { ...P, nearBias: 0.05 });
+    const base = rawMaskValue(0.05, 0.05, { ...P, nearBias: 0, haloShrink: 0 });
+    const biased = rawMaskValue(0.05, 0.05, { ...P, nearBias: 0.05, haloShrink: 0 });
     expect(base).toBeCloseTo(0.5);
     expect(biased).toBeGreaterThan(base);
   });
 
   it('既定値は指定の範囲にある', () => {
-    expect(P.threshold).toBeGreaterThanOrEqual(0.1);
-    expect(P.threshold).toBeLessThanOrEqual(0.2);
+    expect(P.threshold).toBe(0.08);
+    expect(P.maskBlurRadius).toBe(2);
+    expect(P.haloShrink).toBe(0.01);
     expect(P.nearBias).toBeGreaterThanOrEqual(0);
     expect(P.nearBias).toBeLessThanOrEqual(0.05);
     expect(P.sharpWindowRadius).toBe(6);
@@ -82,7 +84,7 @@ describe('低テクスチャ領域の補完', () => {
   });
 
   it('周囲にもテクスチャが無ければ既定値に寄る', () => {
-    expect(fillMaskValue(0, 0)).toBeCloseTo(MASK_FILL_FALLBACK);
+    expect(fillMaskValue(0, 0)).toBeCloseTo(smoothstep(0.25, 0.75, MASK_FILL_FALLBACK));
   });
 
   it('十分なテクスチャがある画素は自前の判定のまま', () => {

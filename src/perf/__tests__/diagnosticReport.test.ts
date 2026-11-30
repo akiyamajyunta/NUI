@@ -1,6 +1,7 @@
 import {
   buildPassthroughSharpnessReport,
   formatDiagnosticReportClipboard,
+  formatDiagnosticReportShort,
   sharpnessRatioPct,
   type DiagnosticReportData,
 } from '@/perf/diagnosticReport';
@@ -119,6 +120,80 @@ describe('formatDiagnosticReportClipboard', () => {
         adoptMax: 1.08,
         fineAdoptMinNcc: 0.001,
       },
+      postScaleTranslation: {
+        analysisLongSide: 160,
+        coarseLongSide: 80,
+        translationRangePx: 3,
+        translationStepPx: 1,
+        fineRadiusPx: 1,
+        appliedScale: 1.018,
+        coarseDx: 1,
+        coarseDy: -1,
+        coarseMs: 8,
+        bestDx: 1.25,
+        bestDy: -2,
+        fineMs: 10,
+        dxOutput: 8,
+        dyOutput: -12.8,
+        outputWidth: 1024,
+        outputHeight: 768,
+        nccAtScaleZeroShift: 0.9,
+        bestNcc: 0.905,
+        nccGain: 0.005,
+        ms: 18,
+        minGain: 0.003,
+        applied: true,
+        appliedDx: 8,
+        appliedDy: -12.8,
+        nccBefore: 0.9,
+        nccAfter: 0.905,
+      },
+      loadDetail: {
+        near: {
+          readMs: 400,
+          decodeMs: 900,
+          orientationMs: 0,
+          gpuMs: 20,
+          orientationIncludedInDecode: true,
+          fileSizeBytes: 2_500_000,
+          readApi: 'Skia.Data.fromURI',
+          bufferNote: 'Skia encoded 全量読込（アプリ側バッファサイズ未指定）',
+          repeatReadMs: 45,
+        },
+        far: {
+          readMs: 380,
+          decodeMs: 850,
+          orientationMs: 0,
+          gpuMs: 18,
+          orientationIncludedInDecode: true,
+          fileSizeBytes: 2_400_000,
+          readApi: 'Skia.Data.fromURI',
+          bufferNote: 'Skia encoded 全量読込（アプリ側バッファサイズ未指定）',
+          repeatReadMs: null,
+        },
+        memoryBeforeBytes: null,
+        memoryAfterBytes: 48 * 1024 * 1024,
+        msSincePreviousCapture: 1200,
+        msFromCaptureToLoadStart: 1200,
+        nearPreload: {
+          enabled: true,
+          used: true,
+          totalMs: 350,
+          completedBeforeFuse: true,
+          estimatedLoadSavedMs: 400,
+          msFromCaptureToPreloadStart: 50,
+          msFromCaptureToPreloadComplete: 400,
+          lastClearReason: 'none',
+          consumeState: 'consumed',
+          consumeHadEntry: true,
+          consumeEntryUri: '(near-uri)',
+          consumeRequestedUri: '(near-uri)',
+          loadError: null,
+          unusedReason: null,
+          discardSite: null,
+          startCount: 1,
+        },
+      },
       captureOrder: 'far_then_near',
     };
     const out = formatDiagnosticReportClipboard(data);
@@ -140,9 +215,117 @@ describe('formatDiagnosticReportClipboard', () => {
     expect(out).toContain('粗最良 scale=1.018');
     expect(out).toContain('粗探索NCC上位');
     expect(out).toContain('ピークの鋭さ=0.0080');
+    expect(out).toContain('拡大率適用後の平行移動');
+    expect(out).toContain('改善量=+0.0050');
+    expect(out).toContain('出力 1024×768px 換算 dx=8.00 dy=-12.80');
+    expect(out).toContain('適用前NCC=0.9000');
+    expect(out).toContain('適用後NCC=0.9050');
+    expect(out).toContain('適用した移動量 dx=8.00 dy=-12.80');
+    expect(out).toContain('読み込み内訳');
+    expect(out).toContain('NEAR ファイル 400');
+    expect(out).toContain('撮影完了→読込開始: 1200 ms');
+    expect(out).toContain('NEAR 2回目ファイル読込');
+    expect(out).toContain('事前読込の効果');
+    expect(out).toContain('プリロード開始（撮影完了から）');
+    expect(out).toContain('consume状態');
+    expect(out).toContain('メモリ 前 取得不可');
     expect(out).toContain('撮影順: 背景→ぬい');
     expect(out).toContain('--- JSON ---');
     expect(out).not.toMatch(/file:\/\//);
     expect(out).not.toMatch(/VisionCamera/);
+  });
+});
+
+describe('formatDiagnosticReportShort', () => {
+  it('15行以内・JSONなし・主要項目を含む', () => {
+    const data = {
+      generatedAtIso: '2026-01-01T00:00:00.000Z',
+      sourceFrom: 'capture' as const,
+      captureMs: 900,
+      focusVerify: 'OK' as const,
+      captureOrder: 'far_then_near' as const,
+      captureSegments: {
+        focusA: { executed: true, ms: 120 },
+        photoA: 80,
+        focusB: { executed: true, ms: 150 },
+        photoB: 90,
+        delay: 200,
+      },
+      scaleCorrection: {
+        mode: 'estimate' as const,
+        appliedScale: 1.018,
+        nccBefore: 0.88,
+        nccAfter: 0.91,
+      },
+      postScaleTranslation: {
+        applied: true,
+        appliedDx: 8,
+        appliedDy: -12.8,
+        nccGain: 0.005,
+      },
+      quality: {
+        atSubjectPoint: { near: 0.1, far: 0.05, fused: 0.08 },
+        atBackgroundPoint: { near: 0.04, far: 0.12, fused: 0.1 },
+      },
+      mask: {
+        below01: 0.2,
+        mid: 0.3,
+        above09: 0.5,
+        sampleCount: 100,
+        midAtSubject: 0.4,
+        midAtBackground: 0.1,
+      },
+      timings: {
+        totalMs: 3000,
+        loadMs: 1200,
+        alignMs: 0,
+        sharpnessMs: 0,
+        blendMs: 0,
+        encodeMs: 0,
+        maskLowTextureFillMs: 40,
+        maskHoleFillMs: 3200,
+        maskMorphCloseMs: 2800,
+        maskOverrideMs: 0,
+        maskSilhouetteMs: 0,
+      },
+      maskOverride: {
+        ms: 42,
+        overrideRatio: 0.12,
+        floodCount: 800,
+        colorFixCount: 200,
+        floodRejectPct: {
+          flooded: 0.2,
+          already: 0,
+          distance: 0.05,
+          color: 0.1,
+          farSharp: 0.15,
+          nearSharp: 0.08,
+          unreachable: 0.02,
+        },
+      },
+      loadDetail: {
+        nearPreload: { enabled: true, used: true },
+      },
+      fusionParams: DEFAULT_FUSION_PARAMS,
+      maskPostProcess: {
+        stage: 'C' as const,
+        holeFillEnabled: false,
+        morphCloseEnabled: false,
+        nearFallbackEnabled: true,
+      },
+    } as unknown as DiagnosticReportData;
+    const out = formatDiagnosticReportShort(data);
+    expect(out.split('\n').length).toBeLessThanOrEqual(21);
+    expect(out).not.toContain('--- JSON ---');
+    expect(out).toContain('撮影 900ms');
+    expect(out).toContain('マスク混合');
+    expect(out).toContain('プリロード 利用');
+    expect(out).toContain('マスク後処理');
+    expect(out).toContain('穴埋め 3200ms');
+    expect(out).toContain('マスク後処理段階 C');
+    expect(out).toContain('穴埋めOFF');
+    expect(out).toContain('連結上書き 42ms');
+    expect(out).toContain('洪水拒否');
+    expect(out).toContain('closing 2800ms(OFF)');
   });
 });

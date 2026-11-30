@@ -4,6 +4,7 @@ import { applyClosedLoopRetries } from '@/camera/closedLoopCapture';
 import { getCaptureStrategy } from '@/camera/strategies';
 import type { FocusSessionSnapshot } from '@/camera/smartFocusBeforeShot';
 import type { CaptureSettings } from '@/config/constants';
+import { markCaptureFinished } from '@/perf/loadDetail';
 import { Timeline } from '@/perf/timeline';
 import type { CaptureResult, HoldBackgroundFocusSessionStats, NormalizedPoint } from '@/types';
 
@@ -53,6 +54,7 @@ export async function runCaptureSequence(opts: {
   );
 
   timeline.mark('t_done');
+  markCaptureFinished();
   const totalMs = timeline.totalMs() ?? 0;
 
   let holdBackgroundFocus: HoldBackgroundFocusSessionStats | undefined;

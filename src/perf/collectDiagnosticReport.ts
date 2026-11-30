@@ -15,6 +15,7 @@ import type { FocusVerifyResult } from '@/perf/focusVerify';
 import { describeAlignSearchCost, formatAlignSubpixelNote } from '@/perf/alignInvestigation';
 import { DISPLAY_BUFFER } from '@/imaging/displayPoint';
 import { measureBackgroundEdgeScale } from '@/perf/alignScaleDiagnostic';
+import { measureLocalPointAlignDiagnostic } from '@/perf/localPointAlignDiagnostic';
 import { captureSegments } from '@/perf/timelineSegments';
 import type { CaptureOrder } from '@/config/constants';
 import type {
@@ -95,7 +96,7 @@ export async function collectDiagnosticReportData(
         true,
       ).catch(() => null)
     : Promise.resolve(null);
-  const [quality, mask, outputFull, pointLayout, alignScaleProbe] = await Promise.all([
+  const [quality, mask, outputFull, pointLayout, alignScaleProbe, localPointAlign] = await Promise.all([
     computeQualityTable(opts.nearUri, opts.farUri, opts.fusedUri, opts.nearPoint, opts.farPoint, orient),
     opts.maskUri
       ? maskBucketStatsFromUri(opts.maskUri, opts.nearPoint, opts.farPoint)
@@ -114,6 +115,13 @@ export async function collectDiagnosticReportData(
       orient,
     ),
     alignScaleProbePromise,
+    measureLocalPointAlignDiagnostic(
+      opts.nearUri,
+      opts.farUri,
+      opts.nearPoint,
+      opts.farPoint,
+      opts.result,
+    ),
   ]);
   const segments =
     opts.captureTimeline && opts.captureTimeline.length > 0
@@ -163,5 +171,11 @@ export async function collectDiagnosticReportData(
     passthrough,
     alignScaleProbe,
     scaleCorrection: opts.result.scaleCorrection ?? null,
+    postScaleTranslation: opts.result.postScaleTranslation ?? null,
+    loadDetail: opts.result.loadDetail ?? null,
+    maskPostProcess: opts.result.maskPostProcess ?? null,
+    maskOverride: opts.result.maskOverride ?? null,
+    maskSilhouette: opts.result.maskSilhouette ?? null,
+    localPointAlign,
   };
 }

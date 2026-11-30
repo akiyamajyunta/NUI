@@ -33,6 +33,9 @@ export const SCALE_STEP = 0.005;
 /** これ未満の NCC 改善では scale=1 に戻す。既定 0.001 */
 export const SCALE_MIN_GAIN = 0.001;
 export const TRANS_RANGE_PX = 3;
+/** 拡大率適用後の平行移動診断（長辺160px 上の px） */
+export const POST_SCALE_TRANS_RANGE_PX = 3;
+export const POST_SCALE_TRANS_STEP_PX = 1;
 export const SUBJECT_EXCLUDE_RADIUS_FRAC = 0.25;
 
 function sampleBilinear(src: Float32Array, w: number, h: number, x: number, y: number): number {
@@ -80,7 +83,7 @@ export function boxBlurGray(gray: Float32Array, w: number, h: number, radius: nu
   return out;
 }
 
-function farSampleAt(
+export function farSampleAt(
   grayFar: Float32Array,
   w: number,
   h: number,

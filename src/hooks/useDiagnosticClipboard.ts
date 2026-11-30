@@ -1,7 +1,11 @@
 import * as Clipboard from 'expo-clipboard';
 import { useCallback, useRef } from 'react';
 import { collectDiagnosticReportData } from '@/perf/collectDiagnosticReport';
-import { formatDiagnosticReportClipboard, type DiagnosticReportData } from '@/perf/diagnosticReport';
+import {
+  formatDiagnosticReportClipboard,
+  formatDiagnosticReportShort,
+  type DiagnosticReportData,
+} from '@/perf/diagnosticReport';
 import type { CollectDiagnosticOpts } from '@/perf/collectDiagnosticReport';
 
 export function useDiagnosticClipboard() {
@@ -13,6 +17,16 @@ export function useDiagnosticClipboard() {
     await Clipboard.setStringAsync(text);
     return data;
   }, []);
+
+  const copyShortReport = useCallback(
+    async (opts: CollectDiagnosticOpts): Promise<DiagnosticReportData> => {
+      const data = await collectDiagnosticReportData(opts);
+      const text = formatDiagnosticReportShort(data);
+      await Clipboard.setStringAsync(text);
+      return data;
+    },
+    [],
+  );
 
   const tryAutoCopyAfterFusion = useCallback(
     async (opts: CollectDiagnosticOpts, enabled: boolean): Promise<DiagnosticReportData | null> => {
@@ -26,5 +40,5 @@ export function useDiagnosticClipboard() {
     [copyReport],
   );
 
-  return { copyReport, tryAutoCopyAfterFusion };
+  return { copyReport, copyShortReport, tryAutoCopyAfterFusion };
 }

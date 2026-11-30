@@ -37,6 +37,7 @@ type Props = {
   passthroughReport: PassthroughSharpnessReport | null;
   diagCopyBusy: boolean;
   onCopyDiagnostics: () => Promise<void>;
+  onCopyShortDiagnostics: () => Promise<void>;
 };
 
 function fmtVar(v: number): string {
@@ -151,6 +152,12 @@ export function ResultDiagnosticsPanel(props: Props) {
         label="診断をコピー"
         disabled={props.saveBusy || props.diagCopyBusy || !props.fusedUri}
         onPress={() => void props.onCopyDiagnostics()}
+        style={styles.devBtn}
+      />
+      <PrimaryButton
+        label="短縮版コピー"
+        disabled={props.saveBusy || props.diagCopyBusy || !props.fusedUri}
+        onPress={() => void props.onCopyShortDiagnostics()}
         style={styles.devBtn}
       />
 

@@ -1,8 +1,14 @@
 import { ImageFormat, type SkImage } from '@shopify/react-native-skia';
 import * as FileSystem from 'expo-file-system/legacy';
-import { createAlbumAsync, createAssetAsync, requestPermissionsAsync } from 'expo-media-library';
+import {
+  createAlbumAsync,
+  createAssetAsync,
+  requestPermissionsAsync,
+  saveToLibraryAsync,
+} from 'expo-media-library/legacy';
 import * as Sharing from 'expo-sharing';
 import { JPEG_QUALITY, MEDIA_ALBUM_NAME } from '@/config/constants';
+import { ensureFileUriForMediaLibrary } from '@/imaging/mediaLibraryUri';
 import { logError, logUri } from '@/util/log';
 
 export async function encodeToCacheJpeg(image: SkImage, prefix = 'fusion'): Promise<string> {
@@ -18,13 +24,35 @@ export async function encodeToCacheJpeg(image: SkImage, prefix = 'fusion'): Prom
   return uri;
 }
 
+function isGalleryImagePath(pathOrUri: string): boolean {
+  const path = pathOrUri.split('?')[0] ?? pathOrUri;
+  return /\.(jpe?g|png|heic|webp)$/i.test(path);
+}
+
 export async function saveImageToGallery(fileUri: string): Promise<void> {
+  if (!isGalleryImagePath(fileUri)) {
+    throw new Error('GALLERY_IMAGE_ONLY');
+  }
   const permission = await requestPermissionsAsync(true);
   if (!permission.granted) {
     throw new Error('MEDIA_PERMISSION_DENIED');
   }
-  const asset = await createAssetAsync(fileUri.replace(/^file:\/\//, ''));
-  await createAlbumAsync(MEDIA_ALBUM_NAME, asset, false);
+  const uri = ensureFileUriForMediaLibrary(fileUri);
+  const info = await FileSystem.getInfoAsync(uri);
+  if (!info.exists) {
+    throw new Error(`保存元ファイルがありません: ${uri}`);
+  }
+  try {
+    const asset = await createAssetAsync(uri);
+    try {
+      await createAlbumAsync(MEDIA_ALBUM_NAME, asset, true);
+    } catch (albumErr) {
+      logError('imaging', 'album add failed (asset saved to library)', albumErr);
+    }
+  } catch (createErr) {
+    logError('imaging', 'createAssetAsync failed, trying saveToLibraryAsync', createErr);
+    await saveToLibraryAsync(uri);
+  }
 }
 
 export async function shareCacheFile(fileUri: string): Promise<void> {

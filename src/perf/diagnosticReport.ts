@@ -1,4 +1,10 @@
 import type { CaptureSegmentTimings } from '@/perf/timelineSegments';
+import { formatFloodRejectShortLine } from '@/fusion/floodFillDiag';
+import { formatSilhouetteStageLine } from '@/fusion/maskSilhouetteDiag';
+import {
+  formatLocalPointAlignShortLine,
+  formatLocalPointAlignTextLines,
+} from '@/perf/localPointAlignDiag';
 import type {
   ClosedLoopRetryReport,
   FocusABeforeShotReport,
@@ -7,6 +13,8 @@ import type {
   HoldBackgroundFocusSessionStats,
   MaskDiagnostics,
   RangeStats,
+  FusionLoadDetail,
+  PostScaleTranslationProbe,
   ScaleCorrectionReport,
 } from '@/types';
 import type {
@@ -16,6 +24,7 @@ import type {
 } from '@/perf/fusionDiagnostics';
 import type { FocusVerifyResult } from '@/perf/focusVerify';
 import { captureOrderLabel, captureShotPlan } from '@/camera/captureOrder';
+import { clearReasonLabel } from '@/imaging/preloadLabels';
 import type { CaptureOrder } from '@/config/constants';
 import type { AlignScaleDiagnostic } from '@/perf/alignScaleDiagnostic';
 
@@ -116,6 +125,9 @@ export type DiagnosticReportData = {
   alignScaleProbe: AlignScaleDiagnostic | null;
   /** 合成に適用した拡大率と、適用前後の NCC */
   scaleCorrection: ScaleCorrectionReport | null;
+  /** 拡大率適用後の平行移動探索（診断のみ） */
+  postScaleTranslation: PostScaleTranslationProbe | null;
+  loadDetail: FusionLoadDetail | null;
   focusABeforeShot: FocusABeforeShotReport | null;
   holdBackgroundFocus: HoldBackgroundFocusSessionStats | null;
   quality: FusionQualityTable | null;
@@ -124,6 +136,10 @@ export type DiagnosticReportData = {
   maskInputs: MaskDiagnostics | null;
   fusionParams: FusionParams;
   timings?: FusionTimings;
+  maskPostProcess?: import('@/types').MaskPostProcessRuntime | null;
+  maskOverride?: import('@/types').MaskOverrideReport | null;
+  maskSilhouette?: import('@/types').MaskSilhouetteReport | null;
+  localPointAlign?: import('@/perf/localPointAlignDiag').LocalPointAlignDiagnostic | null;
   passthrough: PassthroughSharpnessReport | null;
 };
 
@@ -175,6 +191,8 @@ export function diagnosticReportJson(data: DiagnosticReportData): Record<string,
     align: data.align,
     alignScaleProbe: data.alignScaleProbe,
     scaleCorrection: data.scaleCorrection,
+    postScaleTranslation: data.postScaleTranslation,
+    loadDetail: data.loadDetail,
     focusABeforeShot: data.focusABeforeShot,
     holdBackgroundFocus: data.holdBackgroundFocus,
     qualityLaplacianVariance: data.quality,
@@ -182,6 +200,10 @@ export function diagnosticReportJson(data: DiagnosticReportData): Record<string,
     maskInputs: data.maskInputs,
     fusionParams: data.fusionParams,
     fusionTimingsMs: data.timings,
+    maskPostProcess: data.maskPostProcess,
+    maskOverride: data.maskOverride,
+    maskSilhouette: data.maskSilhouette,
+    localPointAlign: data.localPointAlign,
     passthroughSharpnessPct: data.passthrough,
   };
 }
@@ -326,6 +348,32 @@ export function formatDiagnosticReportText(data: DiagnosticReportData): string {
       `  ピークの鋭さ=${s.peakSharpness.toFixed(4)}（閾値 ${s.peakSharpnessMin.toFixed(3)}、${s.peakSharpness >= s.peakSharpnessMin ? '信頼' : '平坦'}）`,
     );
   }
+  if (data.postScaleTranslation) {
+    const t = data.postScaleTranslation;
+    lines.push('');
+    lines.push(
+      `【拡大率適用後の平行移動】 ${t.applied ? '合成に適用' : '未適用（0固定）'}`,
+    );
+    lines.push(
+      `  粗 長辺=${t.coarseLongSide}px ±${t.translationRangePx}px step=${t.translationStepPx}px  dx=${t.coarseDx} dy=${t.coarseDy} / ${Math.round(t.coarseMs)} ms`,
+    );
+    lines.push(
+      `  精密 長辺=${t.analysisLongSide}px ±${t.fineRadiusPx}px  dx=${t.bestDx.toFixed(2)} dy=${t.bestDy.toFixed(2)} / ${Math.round(t.fineMs)} ms`,
+    );
+    lines.push(
+      `  出力 ${t.outputWidth}×${t.outputHeight}px 換算 dx=${t.dxOutput.toFixed(2)} dy=${t.dyOutput.toFixed(2)}`,
+    );
+    lines.push(
+      `  移動0のNCC=${t.nccAtScaleZeroShift.toFixed(4)} 最良NCC=${t.bestNcc.toFixed(4)} 改善量=${t.nccGain >= 0 ? '+' : ''}${t.nccGain.toFixed(4)} / 合計 ${Math.round(t.ms)} ms`,
+    );
+    lines.push(
+      `  適用前NCC=${t.nccBefore.toFixed(4)} 適用後NCC=${t.nccAfter.toFixed(4)} 適用した移動量 dx=${t.appliedDx.toFixed(2)} dy=${t.appliedDy.toFixed(2)}（しきい値 ${t.minGain.toFixed(3)}）`,
+    );
+  }
+  if (data.localPointAlign) {
+    lines.push('');
+    lines.push(...formatLocalPointAlignTextLines(data.localPointAlign));
+  }
   const joint = data.alignScaleProbe?.joint;
   if (joint) {
     const j = joint;
@@ -411,6 +459,59 @@ export function formatDiagnosticReportText(data: DiagnosticReportData): string {
       `  load ${Math.round(data.timings.loadMs)} align ${Math.round(data.timings.alignMs)} sharp ${Math.round(data.timings.sharpnessMs)} blend ${Math.round(data.timings.blendMs)} encode ${Math.round(data.timings.encodeMs)} total ${Math.round(data.timings.totalMs)}`,
     );
   }
+  if (data.loadDetail) {
+    const ld = data.loadDetail;
+    const fmtMem = (b: number | null) => (b == null ? '取得不可' : `${Math.round(b / (1024 * 1024))} MB`);
+    const fmtSize = (b: number | null) =>
+      b == null ? 'サイズ不明' : `${(b / 1024).toFixed(1)} KiB (${b} B)`;
+    const fmtLoad = (label: string, t: FusionLoadDetail['near']) =>
+      `${label} ファイル ${Math.round(t.readMs)} / デコード ${Math.round(t.decodeMs)} / 向き ${Math.round(t.orientationMs)}${t.orientationIncludedInDecode ? '（デコードに含む）' : ''} / GPU ${Math.round(t.gpuMs)}`;
+    lines.push('');
+    lines.push('【読み込み内訳】');
+    lines.push(`  ${fmtLoad('NEAR', ld.near)}`);
+    lines.push(`  ${fmtLoad('FAR', ld.far)}`);
+    lines.push(
+      `  NEAR 読込方法: ${ld.near.readApi} / ${fmtSize(ld.near.fileSizeBytes)} / ${ld.near.bufferNote}`,
+    );
+    lines.push(
+      `  FAR 読込方法: ${ld.far.readApi} / ${fmtSize(ld.far.fileSizeBytes)} / ${ld.far.bufferNote}`,
+    );
+    if (ld.near.repeatReadMs != null) {
+      lines.push(
+        `  NEAR 2回目ファイル読込（1回目>${200}ms・キャッシュ確認）: ${Math.round(ld.near.repeatReadMs)} ms`,
+      );
+    }
+    lines.push(`  メモリ 前 ${fmtMem(ld.memoryBeforeBytes)} / 後 ${fmtMem(ld.memoryAfterBytes)}`);
+    lines.push(
+      `  撮影完了→読込開始: ${ld.msFromCaptureToLoadStart == null ? '撮影なし' : `${Math.round(ld.msFromCaptureToLoadStart)} ms`}`,
+    );
+    lines.push(
+      `  直前の撮影から（参考）: ${ld.msSincePreviousCapture == null ? '撮影なし' : `${Math.round(ld.msSincePreviousCapture)} ms`}`,
+    );
+    const pl = ld.nearPreload;
+    if (pl.enabled) {
+      lines.push(
+        `  NEAR事前読込: 利用=${pl.used ? 'はい' : 'いいえ'} / 完了=${pl.totalMs == null ? '—' : `${Math.round(pl.totalMs)} ms`} / 合成前完了=${pl.completedBeforeFuse == null ? '—' : pl.completedBeforeFuse ? 'はい' : 'いいえ'}`,
+      );
+      lines.push(
+        `  事前読込の効果（合成内読込短縮推定）: ${pl.estimatedLoadSavedMs == null ? '—' : `${Math.round(pl.estimatedLoadSavedMs)} ms`}`,
+      );
+      const fmtPreloadMs = (v: number | null) => (v == null ? '—' : `${Math.round(v)} ms`);
+      lines.push(
+        `  プリロード開始（撮影完了から）: ${fmtPreloadMs(pl.msFromCaptureToPreloadStart)} / 完了から: ${fmtPreloadMs(pl.msFromCaptureToPreloadComplete)}`,
+      );
+      lines.push(
+        `  プリロード破棄理由: ${pl.lastClearReason === 'none' ? 'なし' : clearReasonLabel(pl.lastClearReason)} / consume状態: ${pl.consumeState}`,
+      );
+      lines.push(
+        `  consume時 エントリ=${pl.consumeHadEntry ? 'あり' : 'なし'} / 要求URIと一致=${pl.consumeEntryUri != null && pl.consumeRequestedUri != null && pl.consumeEntryUri === pl.consumeRequestedUri ? 'はい' : pl.consumeEntryUri == null ? '—' : 'いいえ'}`,
+      );
+      if (pl.loadError) lines.push(`  プリロード読込エラー: ${pl.loadError}`);
+      if (pl.discardSite) lines.push(`  破棄された箇所: ${pl.discardSite}`);
+      if (!pl.used && pl.unusedReason) lines.push(`  未使用の理由: ${pl.unusedReason}`);
+      lines.push(`  startNearPreload回数: ${pl.startCount}`);
+    }
+  }
   lines.push('');
   lines.push('【パススルー鮮鋭度比（％・元画像／通常合成に対する分散比）】');
   if (data.passthrough) {
@@ -439,4 +540,130 @@ export function formatDiagnosticReportClipboard(data: DiagnosticReportData): str
   const text = formatDiagnosticReportText(data);
   const json = JSON.stringify(diagnosticReportJson(data), null, 2);
   return `${text}\n\n--- JSON ---\n${json}`;
+}
+
+function shortFocusABeforeShot(data: DiagnosticReportData): string {
+  if (data.focusABeforeShot) {
+    return data.focusABeforeShot.executed ? 'あり' : 'スキップ';
+  }
+  const fa = data.captureSegments?.focusA;
+  if (fa) return fa.executed ? 'あり' : 'スキップ';
+  return '—';
+}
+
+/** クリップボード用。JSON なし・15 行以内 */
+export function formatDiagnosticReportShort(data: DiagnosticReportData): string {
+  const lines: string[] = [];
+  lines.push('=== 診断（短縮） ===');
+  const capMs = data.captureMs != null ? `${Math.round(data.captureMs)}ms` : '—';
+  lines.push(`撮影 ${capMs} / ピント ${data.focusVerify ?? '—'}`);
+  const order = data.captureOrder ? captureOrderLabel(data.captureOrder) : '—';
+  lines.push(`撮影順 ${order} / 撮影1前フォーカス ${shortFocusABeforeShot(data)}`);
+
+  if (data.scaleCorrection) {
+    const s = data.scaleCorrection;
+    lines.push(
+      `拡大率 scale=${s.appliedScale.toFixed(3)} NCC ${s.nccBefore.toFixed(4)}→${s.nccAfter.toFixed(4)}`,
+    );
+  } else {
+    lines.push('拡大率 —（未補正または未取得）');
+  }
+
+  if (data.postScaleTranslation) {
+    const t = data.postScaleTranslation;
+    lines.push(
+      `平行移動 ${t.applied ? '適用' : '未適用'} dx=${t.appliedDx.toFixed(2)} dy=${t.appliedDy.toFixed(2)} 改善 ${t.nccGain >= 0 ? '+' : ''}${t.nccGain.toFixed(4)}`,
+    );
+  } else {
+    lines.push('平行移動 —（未取得）');
+  }
+
+  if (data.localPointAlign) {
+    lines.push(formatLocalPointAlignShortLine(data.localPointAlign));
+  } else {
+    lines.push('局所ズレ —（未取得）');
+  }
+
+  if (data.quality) {
+    const q = data.quality;
+    lines.push(
+      `被写体点 N/F/合 ${fmtVar(q.atSubjectPoint.near)}/${fmtVar(q.atSubjectPoint.far)}/${fmtVar(q.atSubjectPoint.fused)}`,
+    );
+    lines.push(
+      `背景点 N/F/合 ${fmtVar(q.atBackgroundPoint.near)}/${fmtVar(q.atBackgroundPoint.far)}/${fmtVar(q.atBackgroundPoint.fused)}`,
+    );
+  } else {
+    lines.push('画質比較 —（未取得）');
+  }
+
+  if (data.mask) {
+    const m = data.mask;
+    lines.push(
+      `マスク混合 全体${pct(m.mid * 100)} 被写体${m.midAtSubject != null ? pct(m.midAtSubject * 100) : '—'} 背景${m.midAtBackground != null ? pct(m.midAtBackground * 100) : '—'}`,
+    );
+  } else {
+    lines.push('マスク混合 —（未取得）');
+  }
+
+  const tm = data.timings;
+  const total = tm ? `${Math.round(tm.totalMs)}ms` : '—';
+  const load = tm ? `${Math.round(tm.loadMs)}ms` : '—';
+  const pl = data.loadDetail?.nearPreload;
+  const preload =
+    pl?.enabled === true ? (pl.used ? '利用' : '未利用') : pl?.enabled === false ? 'オフ' : '—';
+  const discard =
+    pl?.enabled === true && !pl.used
+      ? pl.discardSite
+        ? ` / 破棄箇所:${pl.discardSite}`
+        : pl.unusedReason
+          ? ` / ${pl.unusedReason}`
+          : ''
+      : '';
+  lines.push(`合成 total ${total} / 読込 ${load} / プリロード ${preload}${discard}`);
+
+  if (tm) {
+    const mp = data.maskPostProcess;
+    const onOff = (b: boolean) => (b ? 'ON' : 'OFF');
+    lines.push(
+      `マスク後処理 lowTexFill ${Math.round(tm.maskLowTextureFillMs)}ms(NEARfb ${onOff(mp?.nearFallbackEnabled ?? true)}) 穴埋め ${Math.round(tm.maskHoleFillMs)}ms(${onOff(mp?.holeFillEnabled ?? true)}) closing ${Math.round(tm.maskMorphCloseMs)}ms(${onOff(mp?.morphCloseEnabled ?? true)})`,
+    );
+  }
+
+  if (data.maskPostProcess) {
+    const s = data.maskPostProcess;
+    const off = (b: boolean) => (b ? 'ON' : 'OFF');
+    lines.push(
+      `マスク後処理段階 ${s.stage}（穴埋め${off(s.holeFillEnabled)} closing${off(s.morphCloseEnabled)} NEARfb${off(s.nearFallbackEnabled)}）`,
+    );
+  }
+
+  if (data.maskOverride) {
+    const o = data.maskOverride;
+    lines.push(
+      `連結上書き ${Math.round(o.ms)}ms / 上書き画素 ${(o.overrideRatio * 100).toFixed(1)}%（洪水 ${o.floodCount} 色差 ${o.colorFixCount}）`,
+    );
+    lines.push(formatFloodRejectShortLine(o.floodRejectPct));
+  } else if (data.fusionParams.maskConnectedOverride) {
+    lines.push('連結上書き ON（統計未取得）');
+  }
+
+  if (data.maskSilhouette) {
+    const s = data.maskSilhouette;
+    lines.push(
+      formatSilhouetteStageLine(s.ms, s.stages, s.lowW, s.lowH) +
+        ` NEAR+${(s.addedRatio * 100).toFixed(1)}%`,
+    );
+  } else if (data.fusionParams.maskSilhouetteEnabled) {
+    lines.push('シルエット ON（統計未取得）');
+  }
+
+  const fp = data.fusionParams;
+  lines.push(
+    `設定 thr=${fp.threshold.toFixed(2)} maskBlur=${fp.maskBlurRadius} haloShrink=${fp.haloShrink}`,
+  );
+
+  if (lines.length > 22) {
+    return lines.slice(0, 22).join('\n');
+  }
+  return lines.join('\n');
 }

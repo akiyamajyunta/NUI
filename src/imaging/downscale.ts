@@ -38,9 +38,13 @@ export function imageShaderBilinear(image: SkImage, w: number, h: number) {
   return image.makeShaderOptions(TileMode.Clamp, TileMode.Clamp, FilterMode.Linear, MipmapMode.None);
 }
 
-/** 拡大した FAR。1.0 付近は最近傍、それ以外は Catmull-Rom */
-export function imageShaderForFar(image: SkImage, scale: number) {
-  if (farUsesNearestSample(scale)) {
+/**
+ * FAR を1回だけサンプルする。
+ * 拡大率が 1 付近かつ平行移動が無いときは最近傍。
+ * 拡大または平行移動があるときは Catmull-Rom（スケールと移動を別々に補間しない）。
+ */
+export function imageShaderForFar(image: SkImage, scale: number, translation = false) {
+  if (!translation && farUsesNearestSample(scale)) {
     return image.makeShaderOptions(TileMode.Clamp, TileMode.Clamp, FilterMode.Nearest, MipmapMode.None);
   }
   return image.makeShaderCubic(TileMode.Clamp, TileMode.Clamp, FAR_CATMULL_B, FAR_CATMULL_C);

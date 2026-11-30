@@ -9,6 +9,10 @@ import type {
   SyntheticSession,
 } from '@/types';
 import type { FocusVerifyResult } from '@/perf/focusVerify';
+import {
+  DEFAULT_MASK_POST_PROCESS_STAGE,
+  type MaskPostProcessStage,
+} from '@/fusion/maskPostProcessStage';
 
 type FusionSource = {
   nearUri: string;
@@ -32,6 +36,9 @@ type State = {
   lastFocusVerify?: FocusVerifyResult | null;
   lastFusionTimings?: FusionTimings | null;
   manualMaskUri?: string | null;
+  maskPostProcessStage: MaskPostProcessStage;
+  /** 起動後の撮影成功回数（状態つきスクショの # 連番） */
+  sessionCaptureSerial: number;
 };
 
 type Action =
@@ -45,7 +52,8 @@ type Action =
   | { type: 'SET_SYNTHETIC'; payload: SyntheticSession | null }
   | { type: 'SET_FOCUS_VERIFY'; payload: FocusVerifyResult | null }
   | { type: 'SET_LAST_FUSION'; payload: FusionTimings | null }
-  | { type: 'SET_MANUAL_MASK'; payload: string | null };
+  | { type: 'SET_MANUAL_MASK'; payload: string | null }
+  | { type: 'SET_MASK_POST_PROCESS_STAGE'; payload: MaskPostProcessStage };
 
 const initialState: State = {
   captureResult: null,
@@ -57,12 +65,19 @@ const initialState: State = {
   lastFocusVerify: null,
   lastFusionTimings: null,
   manualMaskUri: null,
+  maskPostProcessStage: DEFAULT_MASK_POST_PROCESS_STAGE,
+  sessionCaptureSerial: 0,
 };
 
 function reducer(state: State, action: Action): State {
   switch (action.type) {
     case 'SET_CAPTURE_RESULT':
-      return { ...state, captureResult: action.payload };
+      return {
+        ...state,
+        captureResult: action.payload,
+        sessionCaptureSerial:
+          action.payload != null ? state.sessionCaptureSerial + 1 : state.sessionCaptureSerial,
+      };
     case 'SET_FUSION_PARAMS':
       return { ...state, fusionParams: action.payload };
     case 'PATCH_FUSION_PARAMS':
@@ -84,6 +99,8 @@ function reducer(state: State, action: Action): State {
       return { ...state, lastFusionTimings: action.payload };
     case 'SET_MANUAL_MASK':
       return { ...state, manualMaskUri: action.payload };
+    case 'SET_MASK_POST_PROCESS_STAGE':
+      return { ...state, maskPostProcessStage: action.payload };
     default:
       return state;
   }

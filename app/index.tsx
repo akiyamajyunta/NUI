@@ -1,16 +1,22 @@
 import { Canvas, Circle, Fill } from '@shopify/react-native-skia';
-import { Link, Stack } from 'expo-router';
+import { Link, Stack, useFocusEffect } from 'expo-router';
+import { useCallback } from 'react';
 import { Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { clearNearPreload } from '@/imaging/nearPreload';
 import { useCameraSetup } from '@/camera/useCameraSetup';
 import { PrimaryButton } from '@/ui/PrimaryButton';
 import { MetricRow } from '@/ui/MetricRow';
+import { APP_DISPLAY_VERSION } from '@/config/displayVersion';
 import { S } from '@/ui/strings';
-
-/** ホーム上部に出す。JS を端末へ載せたときにここが変わる */
-const APP_DISPLAY_VERSION = '1119-6';
 
 export default function HomeScreen() {
   const { device, supportsFocus } = useCameraSetup();
+
+  useFocusEffect(
+    useCallback(() => {
+      clearNearPreload('home_screen');
+    }, []),
+  );
 
   return (
     <>

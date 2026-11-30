@@ -21,6 +21,7 @@ import {
   SHUTTER_FOCUS_SETTLE_MS,
 } from '@/config/constants';
 import { resolutionForPreset } from '@/config/photoResolution';
+import { clearNearPreload, startNearPreload } from '@/imaging/nearPreload';
 import { runFocusAnalysis } from '@/perf/focusAnalysis';
 import { registerTempUri } from '@/hooks/useTempFileCleanup';
 import { useAppState } from '@/state/AppState';
@@ -39,6 +40,8 @@ export default function CaptureScreen() {
   const { width: winW, height: winH } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const [previewHeight, setPreviewHeight] = useState(() => Math.max(300, winH - 360));
+  /** 画面復帰時に Camera を再マウントして CameraX の一時 disabled から復帰 */
+  const [cameraMountKey, setCameraMountKey] = useState(0);
 
   const cameraRef = useRef<CameraRef>(null);
   const focusedOnNearRef = useRef(false);
@@ -60,6 +63,13 @@ export default function CaptureScreen() {
   const [error, setError] = useState('');
   const [lastTapAt, setLastTapAt] = useState(0);
   const [focusSettling, setFocusSettling] = useState(false);
+
+  useEffect(() => {
+    if (!focused) return undefined;
+    setCameraMountKey((k) => k + 1);
+    setError('');
+    return undefined;
+  }, [focused]);
 
   const farReady = farPoint != null;
   const canShutter = farReady && !busy && !focusSettling && device != null && supportsFocus;
@@ -138,6 +148,7 @@ export default function CaptureScreen() {
 
   const onShutter = useCallback(async () => {
     if (!cameraRef.current || !photoOutput || !farPoint) return;
+    clearNearPreload('re_shutter');
     setBusy(true);
     setError('');
     let goResult = false;
@@ -178,6 +189,9 @@ export default function CaptureScreen() {
         dispatch({ type: 'SET_FOCUS_VERIFY', payload: fv });
       } catch {
         dispatch({ type: 'SET_FOCUS_VERIFY', payload: null });
+      }
+      if (state.captureSettings.preloadNearBeforeFusion) {
+        startNearPreload(result.near.uri, result.near.orientation);
       }
       dispatch({ type: 'SET_CAPTURE_RESULT', payload: result });
       dispatch({
@@ -283,6 +297,7 @@ export default function CaptureScreen() {
           }}
         >
           <Camera
+            key={`cam-${cameraMountKey}`}
             ref={cameraRef}
             style={StyleSheet.absoluteFill}
             device={device}

@@ -1,7 +1,13 @@
 import { Stack } from 'expo-router';
 import { useState } from 'react';
-import { Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
-import { SCALE_FIXED_MAX, SCALE_FIXED_MIN } from '@/config/constants';
+import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import {
+  SCALE_FIXED_MAX,
+  SCALE_FIXED_MIN,
+  TRANSLATION_MIN_GAIN_MAX,
+  TRANSLATION_MIN_GAIN_MIN,
+} from '@/config/constants';
 import {
   type CaptureOrder,
   type CaptureSettings,
@@ -22,7 +28,6 @@ const SCALE_MODES: ScaleCorrectionMode[] = ['off', 'estimate', 'fixed'];
 const SCALE_MIN_GAINS = [0.0005, 0.001, 0.002, 0.005];
 const SCALE_ADOPT_MINS = [1.0, 0.98] as const;
 const SCALE_ADOPT_MAXS = [1.08, 1.1] as const;
-
 function clampScaleFixed(v: number): number {
   return Math.min(SCALE_FIXED_MAX, Math.max(SCALE_FIXED_MIN, v));
 }
@@ -33,6 +38,16 @@ function parseScaleFixedInput(text: string, fallback: number): number {
   return clampScaleFixed(Math.round(n * 1000) / 1000);
 }
 
+function clampTranslationMinGain(v: number): number {
+  return Math.min(TRANSLATION_MIN_GAIN_MAX, Math.max(TRANSLATION_MIN_GAIN_MIN, v));
+}
+
+function parseTranslationMinGainInput(text: string, fallback: number): number {
+  const n = Number.parseFloat(text.replace(',', '.'));
+  if (!Number.isFinite(n)) return fallback;
+  return clampTranslationMinGain(Math.round(n * 10000) / 10000);
+}
+
 function scaleModeLabel(mode: ScaleCorrectionMode): string {
   if (mode === 'off') return 'オフ';
   if (mode === 'fixed') return '固定値';
@@ -40,10 +55,14 @@ function scaleModeLabel(mode: ScaleCorrectionMode): string {
 }
 
 export default function SettingsScreen() {
+  const insets = useSafeAreaInsets();
   const { state, dispatch } = useAppState();
   const s = state.captureSettings;
   const fusion = state.fusionParams;
   const [scaleFixedDraft, setScaleFixedDraft] = useState(() => fusion.scaleFixed.toFixed(3));
+  const [translationMinGainDraft, setTranslationMinGainDraft] = useState(() =>
+    fusion.translationMinGain.toFixed(4),
+  );
 
   const patch = (p: Partial<CaptureSettings>) => {
     dispatch({ type: 'SET_CAPTURE_SETTINGS', payload: { ...s, ...p } });
@@ -60,7 +79,14 @@ export default function SettingsScreen() {
   return (
     <>
       <Stack.Screen options={{ title: '撮影設定' }} />
-      <View style={styles.container}>
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={[
+          styles.container,
+          { paddingBottom: insets.bottom + 48 },
+        ]}
+        keyboardShouldPersistTaps="handled"
+      >
         <PickerRow
           label="撮影戦略（M6/M7）"
           value={s.strategyId}
@@ -160,15 +186,41 @@ export default function SettingsScreen() {
             patchFusion({ scaleAdoptMax: cycle([...SCALE_ADOPT_MAXS], fusion.scaleAdoptMax) })
           }
         />
+        <View style={styles.row}>
+          <Text style={styles.label}>
+            平行移動を適用する改善量（{TRANSLATION_MIN_GAIN_MIN.toFixed(4)}〜
+            {TRANSLATION_MIN_GAIN_MAX.toFixed(2)}）
+          </Text>
+          <TextInput
+            style={styles.scaleInput}
+            value={translationMinGainDraft}
+            onChangeText={setTranslationMinGainDraft}
+            onBlur={() => {
+              const v = parseTranslationMinGainInput(
+                translationMinGainDraft,
+                fusion.translationMinGain,
+              );
+              setTranslationMinGainDraft(v.toFixed(4));
+              patchFusion({ translationMinGain: v });
+            }}
+            keyboardType="decimal-pad"
+            maxLength={7}
+          />
+        </View>
         <Row
           label="拡大率×平行移動を診断（重い）"
           value={s.scaleJointSearch}
           onChange={(v) => patch({ scaleJointSearch: v })}
         />
+        <Row
+          label="NEARを結果画面遷移前に事前読込（試験）"
+          value={s.preloadNearBeforeFusion}
+          onChange={(v) => patch({ preloadNearBeforeFusion: v })}
+        />
         <Text style={styles.note}>
           S1=順次フォーカス / S2=スナップショットピント / S3=固定遅延。ベンチマークはホームから。
         </Text>
-      </View>
+      </ScrollView>
     </>
   );
 }
@@ -208,7 +260,8 @@ function PickerRow({
 }
 
 const styles = StyleSheet.create({
-  container: { padding: 16 },
+  scroll: { flex: 1 },
+  container: { padding: 16, flexGrow: 1 },
   row: {
     flexDirection: 'row',
     justifyContent: 'space-between',

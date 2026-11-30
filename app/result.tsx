@@ -1,4 +1,4 @@
-import { router, Stack } from 'expo-router';
+import { router, Stack, useFocusEffect, useIsFocused } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { buildAlignEdgeOverlayUri } from '@/perf/alignEdgeOverlay';
 import { scaledFarPreviewUri } from '@/imaging/scaledFarPreview';
@@ -13,20 +13,71 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { defaultFusionParams } from '@/fusion/params';
+import {
+  MASK_POST_STAGE_BUTTON_LABEL,
+  DEFAULT_MASK_POST_PROCESS_STAGE,
+  nextMaskPostProcessStage,
+} from '@/fusion/maskPostProcessStage';
 import { exportFullFusionToCache, saveCacheUriToGallery } from '@/fusion/exportFullFusion';
+import {
+  captureTimeFromNearUri,
+  encodeDiagnosticScreenshot,
+} from '@/imaging/diagnosticScreenshot';
+import { formatCaptureTimeHms } from '@/imaging/diagnosticScreenshotCore';
+import {
+  DIAG_FIVE_SHOT_SKIP_NOTRANS_REASON,
+  planFiveDiagnosticScreenshots,
+  resolveFiveShotPreviewUri,
+  type FiveScreenshotUiSnapshot,
+  type ResolveFiveShotContext,
+} from '@/imaging/diagnosticFiveScreenshots';
+import { saveShortDiagnosticReportArtifact } from '@/imaging/diagnosticReportSave';
+import { collectDiagnosticReportData } from '@/perf/collectDiagnosticReport';
 import { useFusionRunner } from '@/hooks/useFusionRunner';
 import { PREVIEW_FUSION_LONG_SIDE } from '@/config/constants';
+import { APP_DISPLAY_VERSION } from '@/config/displayVersion';
 import { loadImage } from '@/imaging/loadImage';
+import { clearNearPreload } from '@/imaging/nearPreload';
 import { useAppState } from '@/state/AppState';
 import { ErrorBanner } from '@/ui/ErrorBanner';
 import { LabeledSlider } from '@/ui/LabeledSlider';
 import { MetricRow } from '@/ui/MetricRow';
 import { PrimaryButton } from '@/ui/PrimaryButton';
+import { MaskOverrideCompareGrid } from '@/ui/MaskOverrideCompareGrid';
+import { MaskLegacyCompareGrid } from '@/ui/MaskLegacyCompareGrid';
+import { runMaskOverrideCompare } from '@/fusion/runMaskOverrideCompare';
+import { runMaskLegacyCompare } from '@/fusion/runMaskLegacyCompare';
 import { ProgressOverlay } from '@/ui/ProgressOverlay';
 import { ManualMaskEditor } from '@/ui/ManualMaskEditor';
 import { ResultDiagnosticsPanel } from '@/ui/ResultDiagnosticsPanel';
 import { useDiagnosticClipboard } from '@/hooks/useDiagnosticClipboard';
+import { buildMaskRawPassPreviewUri } from '@/fusion/maskRawPassPreview';
+import {
+  buildMaskOverridePreviewUri,
+  buildMaskOverrideReasonPreviewUri,
+} from '@/fusion/maskOverridePreview';
+import { formatFloodRejectShortLine } from '@/fusion/floodFillDiag';
+import { buildMaskSilhouettePreviewUri } from '@/fusion/maskSilhouettePreview';
+import { mapTapToImagePixel } from '@/fusion/mapTapToImagePixel';
+import { buildMaskPointSampleMaps } from '@/fusion/maskPointSample';
+import {
+  formatMaskPointSampleText,
+  sampleMaskPoint,
+  type MaskPointSampleMaps,
+} from '@/fusion/maskPointSampleCore';
+import { fitLongSide } from '@/imaging/fitLongSide';
+import {
+  DIAG_MASK_SHARP_WINDOW_RADIUS,
+  reblendPreviewWithoutNearFallback,
+  reblendPreviewWithoutTranslation,
+  reblendPreviewWithSharpFarAligned,
+  reblendPreviewWithSharpWindowRadius,
+  reblendPreviewWithSubjectLocal,
+} from '@/fusion/reblendSubjectLocal';
+import { scaleSubjectLocalResidualToOutput } from '@/fusion/subjectLocalAlign';
+import { measureSubjectLocalResidualOnly } from '@/perf/localPointAlignDiagnostic';
 import type { CollectDiagnosticOpts } from '@/perf/collectDiagnosticReport';
+import { logError } from '@/util/log';
 import type { PassthroughSharpnessReport } from '@/perf/diagnosticReport';
 import { S } from '@/ui/strings';
 import type { NormalizedPoint, ResultViewMode } from '@/types';
@@ -43,6 +94,13 @@ const VIEW_TABS: { id: ResultViewMode; label: string }[] = [
   { id: 'sharpFar', label: '鮮鋭FAR' },
 ];
 
+const MASK_DEBUG_TABS: { id: ResultViewMode; label: string }[] = [
+  { id: 'maskConf', label: '信頼度c' },
+  { id: 'maskM0', label: 'm0' },
+  { id: 'maskOverride', label: '上書き領域' },
+  { id: 'maskSilhouette', label: 'シルエット' },
+];
+
 const DEV_VIEW_TABS: { id: ResultViewMode; label: string }[] = [
   { id: 'blink', label: 'NEAR/FAR点滅' },
   { id: 'edgeOverlay', label: 'エッジ重ね' },
@@ -54,6 +112,7 @@ export default function ResultScreen() {
   const params = state.fusionParams;
   const { width: winW } = useWindowDimensions();
   const [previewMode, setPreviewMode] = useState(true);
+  const maskPostStage = state.maskPostProcessStage;
   const [viewMode, setViewMode] = useState<ResultViewMode>('result');
   const [maskEdit, setMaskEdit] = useState(false);
   const [saveBusy, setSaveBusy] = useState(false);
@@ -66,8 +125,72 @@ export default function ResultScreen() {
   const [edgeAlignApplied, setEdgeAlignApplied] = useState(false);
   const [edgeOverlayUri, setEdgeOverlayUri] = useState<string | null>(null);
   const [edgeOverlayBusy, setEdgeOverlayBusy] = useState(false);
-  const { copyReport, tryAutoCopyAfterFusion } = useDiagnosticClipboard();
+  const [maskOverridePreviewKind, setMaskOverridePreviewKind] = useState<'flags' | 'reason'>(
+    'flags',
+  );
+  const [maskDebugCache, setMaskDebugCache] = useState<{
+    key: string;
+    conf: string | null;
+    m0: string | null;
+    override: string | null;
+    overrideReason: string | null;
+    silhouette: string | null;
+  }>({ key: '', conf: null, m0: null, override: null, overrideReason: null, silhouette: null });
+  const [maskDebugBusy, setMaskDebugBusy] = useState(false);
+  const [pointSampleText, setPointSampleText] = useState<string | null>(null);
+  const [pointSampleBusy, setPointSampleBusy] = useState(false);
+  const [compareCells, setCompareCells] = useState<
+    import('@/fusion/runMaskOverrideCompare').MaskOverrideCompareCell[] | null
+  >(null);
+  const [compareRunning, setCompareRunning] = useState(false);
+  const [compareProgress, setCompareProgress] = useState('');
+  const [legacyCompareCells, setLegacyCompareCells] = useState<
+    import('@/fusion/runMaskLegacyCompare').MaskLegacyCompareCell[] | null
+  >(null);
+  const [legacyCompareRunning, setLegacyCompareRunning] = useState(false);
+  const [legacyCompareProgress, setLegacyCompareProgress] = useState('');
+  const [subjectLocalAlign, setSubjectLocalAlign] = useState(false);
+  const [subjectLocalUri, setSubjectLocalUri] = useState<string | null>(null);
+  const [subjectLocalResidualPx, setSubjectLocalResidualPx] = useState<{ dx: number; dy: number } | null>(
+    null,
+  );
+  const [subjectLocalBusy, setSubjectLocalBusy] = useState(false);
+  const [noTranslationPreview, setNoTranslationPreview] = useState(false);
+  const [noTranslationUri, setNoTranslationUri] = useState<string | null>(null);
+  const [noTranslationBusy, setNoTranslationBusy] = useState(false);
+  const [nearFallbackOffPreview, setNearFallbackOffPreview] = useState(false);
+  const [nearFallbackOffUri, setNearFallbackOffUri] = useState<string | null>(null);
+  const [nearFallbackOffBusy, setNearFallbackOffBusy] = useState(false);
+  const [sharpWindowPreview, setSharpWindowPreview] = useState(false);
+  const [sharpWindowUri, setSharpWindowUri] = useState<string | null>(null);
+  const [sharpWindowBusy, setSharpWindowBusy] = useState(false);
+  const [sharpFarAlignedPreview, setSharpFarAlignedPreview] = useState(false);
+  const [sharpFarAlignedUri, setSharpFarAlignedUri] = useState<string | null>(null);
+  const [sharpFarAlignedBusy, setSharpFarAlignedBusy] = useState(false);
+  const [diagScreenshotBusy, setDiagScreenshotBusy] = useState(false);
+  const [diagFiveBusy, setDiagFiveBusy] = useState(false);
+  const [diagFiveProgress, setDiagFiveProgress] = useState('');
+  const pointSampleMapsRef = useRef<{ key: string; maps: MaskPointSampleMaps } | null>(null);
+  const { copyReport, copyShortReport, tryAutoCopyAfterFusion } = useDiagnosticClipboard();
   const autoCopyTriggered = useRef<string | null>(null);
+  const focused = useIsFocused();
+  const wasFocusedRef = useRef(false);
+  wasFocusedRef.current = focused;
+
+  useFocusEffect(
+    useCallback(() => {
+      return () => {
+        setMaskDebugBusy(false);
+        setDiagCopyBusy(false);
+        setPointSampleBusy(false);
+        setCompareRunning(false);
+        setLegacyCompareRunning(false);
+        setSubjectLocalBusy(false);
+        setDiagFiveBusy(false);
+        setDiagFiveProgress('');
+      };
+    }, []),
+  );
 
   const nearUri = source?.nearUri;
   const farUri = source?.farUri;
@@ -75,7 +198,252 @@ export default function ResultScreen() {
 
   const { result, error, stage, running } = useFusionRunner(nearUri, farUri, params, previewMode, {
     referenceUriForPsnr: refPsnr,
+    maskPostProcess: maskPostStage,
   });
+
+  useEffect(() => {
+    setSubjectLocalAlign(false);
+    setSubjectLocalUri(null);
+    setSubjectLocalResidualPx(null);
+    setNoTranslationPreview(false);
+    setNoTranslationUri(null);
+    setNearFallbackOffPreview(false);
+    setNearFallbackOffUri(null);
+    setSharpWindowPreview(false);
+    setSharpWindowUri(null);
+    setSharpFarAlignedPreview(false);
+    setSharpFarAlignedUri(null);
+  }, [result?.imageUri]);
+
+  /** スイッチ ON 時のみ被写体±8を計測して再ブレンド（合成直後は走らせない） */
+  useEffect(() => {
+    if (!subjectLocalAlign || !focused || !nearUri || !farUri || !result || !source) {
+      if (!subjectLocalAlign) setSubjectLocalUri(null);
+      return undefined;
+    }
+    let alive = true;
+    setSubjectLocalBusy(true);
+    void (async () => {
+      try {
+        const measured = await measureSubjectLocalResidualOnly(
+          nearUri,
+          farUri,
+          source.nearPoint ?? DEFAULT_NEAR,
+          result,
+        );
+        if (!alive) return;
+        if (!measured) {
+          setSubjectLocalAlign(false);
+          setNotice('被写体局所残差を取得できませんでした');
+          return;
+        }
+        const residual = scaleSubjectLocalResidualToOutput(
+          measured.dx,
+          measured.dy,
+          measured.previewW,
+          measured.previewH,
+          result.width,
+          result.height,
+        );
+        setSubjectLocalResidualPx(residual);
+        const uri = await reblendPreviewWithSubjectLocal(
+          result,
+          params,
+          residual,
+          noTranslationPreview,
+        );
+        if (alive) setSubjectLocalUri(uri);
+      } catch (e) {
+        if (alive) {
+          setSubjectLocalAlign(false);
+          setNotice(e instanceof Error ? e.message : '被写体局所補正に失敗しました');
+        }
+      } finally {
+        if (alive) setSubjectLocalBusy(false);
+      }
+    })();
+    return () => {
+      alive = false;
+      setSubjectLocalBusy(false);
+    };
+  }, [
+    subjectLocalAlign,
+    focused,
+    nearUri,
+    farUri,
+    result,
+    source,
+    params.colorMatch,
+    noTranslationPreview,
+  ]);
+
+  useEffect(() => {
+    if (!noTranslationPreview || !focused || !result) {
+      if (!noTranslationPreview) setNoTranslationUri(null);
+      return undefined;
+    }
+    if (subjectLocalAlign) {
+      return undefined;
+    }
+    let alive = true;
+    setNoTranslationBusy(true);
+    void (async () => {
+      try {
+        const uri = await reblendPreviewWithoutTranslation(result, params);
+        if (alive) setNoTranslationUri(uri);
+      } catch (e) {
+        if (alive) {
+          setNoTranslationPreview(false);
+          setNotice(e instanceof Error ? e.message : '平行移動なしプレビューに失敗しました');
+        }
+      } finally {
+        if (alive) setNoTranslationBusy(false);
+      }
+    })();
+    return () => {
+      alive = false;
+      setNoTranslationBusy(false);
+    };
+  }, [noTranslationPreview, subjectLocalAlign, focused, result, params.colorMatch]);
+
+  useEffect(() => {
+    if (!nearFallbackOffPreview || !focused || !result || !source) {
+      if (!nearFallbackOffPreview) setNearFallbackOffUri(null);
+      return undefined;
+    }
+    if (subjectLocalAlign || noTranslationPreview || sharpWindowPreview || sharpFarAlignedPreview) {
+      return undefined;
+    }
+    let alive = true;
+    setNearFallbackOffBusy(true);
+    void (async () => {
+      try {
+        const uri = await reblendPreviewWithoutNearFallback(
+          result,
+          params,
+          source.nearPoint ?? DEFAULT_NEAR,
+        );
+        if (alive) setNearFallbackOffUri(uri);
+      } catch (e) {
+        if (alive) {
+          setNearFallbackOffPreview(false);
+          setNotice(e instanceof Error ? e.message : 'NEARフォールバックOFFプレビューに失敗しました');
+        }
+      } finally {
+        if (alive) setNearFallbackOffBusy(false);
+      }
+    })();
+    return () => {
+      alive = false;
+      setNearFallbackOffBusy(false);
+    };
+  }, [
+    nearFallbackOffPreview,
+    sharpWindowPreview,
+    sharpFarAlignedPreview,
+    subjectLocalAlign,
+    noTranslationPreview,
+    focused,
+    result,
+    source,
+    params,
+  ]);
+
+  useEffect(() => {
+    if (!sharpWindowPreview || !focused || !result || !source) {
+      if (!sharpWindowPreview) setSharpWindowUri(null);
+      return undefined;
+    }
+    if (subjectLocalAlign || noTranslationPreview || nearFallbackOffPreview || sharpFarAlignedPreview) {
+      return undefined;
+    }
+    let alive = true;
+    setSharpWindowBusy(true);
+    void (async () => {
+      try {
+        const uri = await reblendPreviewWithSharpWindowRadius(
+          result,
+          params,
+          DIAG_MASK_SHARP_WINDOW_RADIUS,
+          source.nearPoint ?? DEFAULT_NEAR,
+        );
+        if (alive) setSharpWindowUri(uri);
+      } catch (e) {
+        if (alive) {
+          setSharpWindowPreview(false);
+          setNotice(e instanceof Error ? e.message : '窓半径3プレビューに失敗しました');
+        }
+      } finally {
+        if (alive) setSharpWindowBusy(false);
+      }
+    })();
+    return () => {
+      alive = false;
+      setSharpWindowBusy(false);
+    };
+  }, [
+    sharpWindowPreview,
+    subjectLocalAlign,
+    noTranslationPreview,
+    nearFallbackOffPreview,
+    sharpFarAlignedPreview,
+    focused,
+    result,
+    source,
+    params,
+  ]);
+
+  useEffect(() => {
+    if (!sharpFarAlignedPreview || !focused || !result || !source) {
+      if (!sharpFarAlignedPreview) setSharpFarAlignedUri(null);
+      return undefined;
+    }
+    if (subjectLocalAlign || noTranslationPreview || nearFallbackOffPreview || sharpWindowPreview) {
+      return undefined;
+    }
+    let alive = true;
+    setSharpFarAlignedBusy(true);
+    void (async () => {
+      try {
+        const uri = await reblendPreviewWithSharpFarAligned(
+          result,
+          params,
+          source.nearPoint ?? DEFAULT_NEAR,
+        );
+        if (alive) setSharpFarAlignedUri(uri);
+      } catch (e) {
+        if (alive) {
+          setSharpFarAlignedPreview(false);
+          setNotice(e instanceof Error ? e.message : 'FAR鮮鋭度合わせ後プレビューに失敗しました');
+        }
+      } finally {
+        if (alive) setSharpFarAlignedBusy(false);
+      }
+    })();
+    return () => {
+      alive = false;
+      setSharpFarAlignedBusy(false);
+    };
+  }, [
+    sharpFarAlignedPreview,
+    subjectLocalAlign,
+    noTranslationPreview,
+    nearFallbackOffPreview,
+    sharpWindowPreview,
+    focused,
+    result,
+    source,
+    params,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      // 非フォーカスのスタック下結果画面が、次のプリロードを消さない
+      if (wasFocusedRef.current) {
+        clearNearPreload('result_unmount');
+      }
+    };
+  }, []);
 
   const buildDiagnosticOpts = useCallback((): CollectDiagnosticOpts | null => {
     if (!source || !nearUri || !farUri || !result?.imageUri) return null;
@@ -133,6 +501,21 @@ export default function ResultScreen() {
     }
   }, [buildDiagnosticOpts, copyReport]);
 
+  const onCopyShortDiagnostics = useCallback(async () => {
+    const opts = buildDiagnosticOpts();
+    if (!opts) return;
+    setDiagCopyBusy(true);
+    setNotice('');
+    try {
+      await copyShortReport(opts);
+      setNotice('短縮診断をコピーしました');
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : '短縮診断のコピーに失敗しました');
+    } finally {
+      setDiagCopyBusy(false);
+    }
+  }, [buildDiagnosticOpts, copyShortReport]);
+
   useEffect(() => {
     if (!__DEV__ || !state.captureSettings.autoCopyDiagnosticsAfterFusion) return;
     if (!result?.imageUri || running) return;
@@ -169,8 +552,12 @@ export default function ResultScreen() {
   }, [viewMode, nearUri, farUri]);
 
   const blinkFarScale = result?.scaleCorrection?.appliedScale ?? 1;
+  const blinkDx = result?.postScaleTranslation?.appliedDx ?? 0;
+  const blinkDy = result?.postScaleTranslation?.appliedDy ?? 0;
+  const blinkNeedsWarp =
+    Math.abs(blinkFarScale - 1) >= 1e-4 || Math.abs(blinkDx) >= 1e-3 || Math.abs(blinkDy) >= 1e-3;
   useEffect(() => {
-    if (viewMode !== 'blink' || !blinkScaleApplied || Math.abs(blinkFarScale - 1) < 1e-4) {
+    if (viewMode !== 'blink' || !blinkScaleApplied || !blinkNeedsWarp) {
       return undefined;
     }
     const far = result?.debug?.farUri ?? farUri;
@@ -178,7 +565,7 @@ export default function ResultScreen() {
     let alive = true;
     void (async () => {
       try {
-        const uri = await scaledFarPreviewUri(far, blinkFarScale);
+        const uri = await scaledFarPreviewUri(far, blinkFarScale, blinkDx, blinkDy);
         if (alive) setScaledFarUri(uri);
       } catch {
         if (alive) setScaledFarUri(null);
@@ -187,7 +574,16 @@ export default function ResultScreen() {
     return () => {
       alive = false;
     };
-  }, [blinkFarScale, blinkScaleApplied, farUri, result?.debug?.farUri, viewMode]);
+  }, [
+    blinkDx,
+    blinkDy,
+    blinkFarScale,
+    blinkNeedsWarp,
+    blinkScaleApplied,
+    farUri,
+    result?.debug?.farUri,
+    viewMode,
+  ]);
 
   useEffect(() => {
     if (viewMode !== 'edgeOverlay' || !nearUri || !farUri) return undefined;
@@ -215,6 +611,222 @@ export default function ResultScreen() {
     };
   }, [viewMode, nearUri, farUri, edgeAlignApplied, result?.alignEstimatedOffset]);
 
+  const maskPreviewKey = useMemo(
+    () =>
+      `${nearUri ?? ''}:${farUri ?? ''}:${params.threshold}:${params.nearBias}:${params.haloShrink}:${params.workLongSide}:${params.sharpWindowRadius}:${params.maskConnectedOverride}:${params.maskOverrideColorDist}:${params.maskOverrideMaxRadiusPx}:${params.maskOverrideFarSharpMax}:${params.maskSilhouetteEnabled}:${params.maskSilhouetteCloseRadius}:${params.maskSilhouetteShrinkPx}:${maskPostStage}`,
+    [
+      nearUri,
+      farUri,
+      params.threshold,
+      params.nearBias,
+      params.haloShrink,
+      params.workLongSide,
+      params.sharpWindowRadius,
+      params.maskConnectedOverride,
+      params.maskOverrideColorDist,
+      params.maskOverrideMaxRadiusPx,
+      params.maskOverrideFarSharpMax,
+      params.maskSilhouetteEnabled,
+      params.maskSilhouetteCloseRadius,
+      params.maskSilhouetteShrinkPx,
+      maskPostStage,
+    ],
+  );
+
+  const pointSampleKey = `${maskPreviewKey}:${result?.debug?.maskUri ?? ''}`;
+
+  useEffect(() => {
+    pointSampleMapsRef.current = null;
+  }, [pointSampleKey]);
+
+  const previewBoxW = winW - 32;
+  const previewBoxH = 280;
+
+  const workProbeSize = useMemo(() => {
+    const cw = source?.captureWidth ?? 1000;
+    const ch = source?.captureHeight ?? 1000;
+    return fitLongSide(cw, ch, params.workLongSide);
+  }, [source?.captureWidth, source?.captureHeight, params.workLongSide]);
+
+  const onPreviewTap = useCallback(
+    (tapX: number, tapY: number) => {
+      if (!nearUri || !farUri) return;
+      const { x, y, inside } = mapTapToImagePixel(
+        tapX,
+        tapY,
+        previewBoxW,
+        previewBoxH,
+        workProbeSize.width,
+        workProbeSize.height,
+      );
+      if (!inside) {
+        setPointSampleText('タップ位置がプレビュー外です');
+        return;
+      }
+      void (async () => {
+        setPointSampleBusy(true);
+        try {
+          let maps = pointSampleMapsRef.current?.key === pointSampleKey
+            ? pointSampleMapsRef.current.maps
+            : null;
+          if (!maps) {
+            maps = await buildMaskPointSampleMaps(
+              nearUri,
+              farUri,
+              params,
+              result?.debug?.maskUri,
+            );
+            pointSampleMapsRef.current = { key: pointSampleKey, maps };
+          }
+          const { center, avg3x3 } = sampleMaskPoint(maps, x, y);
+          setPointSampleText(formatMaskPointSampleText(x, y, center, avg3x3, maps.w, maps.h));
+        } catch (e) {
+          setPointSampleText(e instanceof Error ? e.message : 'サンプル取得失敗');
+        } finally {
+          setPointSampleBusy(false);
+        }
+      })();
+    },
+    [farUri, nearUri, params, pointSampleKey, previewBoxH, previewBoxW, result, workProbeSize.height, workProbeSize.width],
+  );
+
+  const maskConfUri = maskDebugCache.key === maskPreviewKey ? maskDebugCache.conf : null;
+  const maskM0Uri = maskDebugCache.key === maskPreviewKey ? maskDebugCache.m0 : null;
+  const maskOverrideUri =
+    maskDebugCache.key === maskPreviewKey ? maskDebugCache.override : null;
+  const maskOverrideReasonUri =
+    maskDebugCache.key === maskPreviewKey ? maskDebugCache.overrideReason : null;
+  const maskSilhouetteUri =
+    maskDebugCache.key === maskPreviewKey ? maskDebugCache.silhouette : null;
+
+  useEffect(() => {
+    if (
+      (viewMode !== 'maskConf' &&
+        viewMode !== 'maskM0' &&
+        viewMode !== 'maskOverride' &&
+        viewMode !== 'maskSilhouette') ||
+      !nearUri ||
+      !farUri
+    ) {
+      return undefined;
+    }
+    if (viewMode === 'maskOverride' && !params.maskConnectedOverride) return undefined;
+    if (viewMode === 'maskSilhouette' && !params.maskSilhouetteEnabled) return undefined;
+    const channel = viewMode === 'maskConf' ? 'confidence' : 'm0';
+    const wantReasonPreview = viewMode === 'maskOverride' && maskOverridePreviewKind === 'reason';
+    const cached =
+      viewMode === 'maskConf'
+        ? maskConfUri
+        : viewMode === 'maskM0'
+          ? maskM0Uri
+          : viewMode === 'maskSilhouette'
+            ? maskSilhouetteUri
+            : wantReasonPreview
+              ? maskOverrideReasonUri
+              : maskOverrideUri;
+    if (cached) return undefined;
+    let alive = true;
+    void (async () => {
+      if (alive) setMaskDebugBusy(true);
+      try {
+        const uri =
+          viewMode === 'maskSilhouette'
+            ? await buildMaskSilhouettePreviewUri(
+                nearUri,
+                farUri,
+                params,
+                source?.nearPoint ?? DEFAULT_NEAR,
+                maskPostStage,
+              )
+            : viewMode === 'maskOverride'
+              ? maskOverridePreviewKind === 'reason'
+                ? await buildMaskOverrideReasonPreviewUri(
+                    nearUri,
+                    farUri,
+                    params,
+                    source?.nearPoint ?? DEFAULT_NEAR,
+                  )
+                : await buildMaskOverridePreviewUri(
+                    nearUri,
+                    farUri,
+                    params,
+                    source?.nearPoint ?? DEFAULT_NEAR,
+                    maskPostStage,
+                  )
+              : await buildMaskRawPassPreviewUri(nearUri, farUri, params, channel);
+        if (!alive) return;
+        setMaskDebugCache((prev) => ({
+          key: maskPreviewKey,
+          conf: viewMode === 'maskConf' ? uri : prev.key === maskPreviewKey ? prev.conf : null,
+          m0: viewMode === 'maskM0' ? uri : prev.key === maskPreviewKey ? prev.m0 : null,
+          override:
+            viewMode === 'maskOverride' && maskOverridePreviewKind === 'flags'
+              ? uri
+              : prev.key === maskPreviewKey
+                ? prev.override
+                : null,
+          overrideReason:
+            viewMode === 'maskOverride' && maskOverridePreviewKind === 'reason'
+              ? uri
+              : prev.key === maskPreviewKey
+                ? prev.overrideReason
+                : null,
+          silhouette:
+            viewMode === 'maskSilhouette'
+              ? uri
+              : prev.key === maskPreviewKey
+                ? prev.silhouette
+                : null,
+        }));
+      } catch {
+        if (!alive) return;
+        setMaskDebugCache((prev) => ({
+          key: maskPreviewKey,
+          conf: viewMode === 'maskConf' ? null : prev.key === maskPreviewKey ? prev.conf : null,
+          m0: viewMode === 'maskM0' ? null : prev.key === maskPreviewKey ? prev.m0 : null,
+          override:
+            viewMode === 'maskOverride' && maskOverridePreviewKind === 'flags'
+              ? null
+              : prev.key === maskPreviewKey
+                ? prev.override
+                : null,
+          overrideReason:
+            viewMode === 'maskOverride' && maskOverridePreviewKind === 'reason'
+              ? null
+              : prev.key === maskPreviewKey
+                ? prev.overrideReason
+                : null,
+          silhouette:
+            viewMode === 'maskSilhouette'
+              ? null
+              : prev.key === maskPreviewKey
+                ? prev.silhouette
+                : null,
+        }));
+      } finally {
+        if (alive) setMaskDebugBusy(false);
+      }
+    })();
+    return () => {
+      alive = false;
+      setMaskDebugBusy(false);
+    };
+  }, [
+    viewMode,
+    nearUri,
+    farUri,
+    params,
+    maskConfUri,
+    maskM0Uri,
+    maskOverrideUri,
+    maskOverrideReasonUri,
+    maskSilhouetteUri,
+    maskOverridePreviewKind,
+    maskPreviewKey,
+    maskPostStage,
+    source?.nearPoint,
+  ]);
+
   const previewUri = useMemo(() => {
     if (viewMode === 'blink') {
       if (blinkShowNear) return result?.debug?.nearUri ?? nearUri ?? null;
@@ -225,6 +837,11 @@ export default function ResultScreen() {
     if (!result) return null;
     switch (viewMode) {
       case 'result':
+        if (subjectLocalAlign && subjectLocalUri) return subjectLocalUri;
+        if (noTranslationPreview && noTranslationUri) return noTranslationUri;
+        if (nearFallbackOffPreview && nearFallbackOffUri) return nearFallbackOffUri;
+        if (sharpWindowPreview && sharpWindowUri) return sharpWindowUri;
+        if (sharpFarAlignedPreview && sharpFarAlignedUri) return sharpFarAlignedUri;
         return result.imageUri;
       case 'mask':
         return result.debug?.maskUri ?? null;
@@ -236,10 +853,270 @@ export default function ResultScreen() {
         return result.debug?.sharpNearUri ?? null;
       case 'sharpFar':
         return result.debug?.sharpFarUri ?? null;
+      case 'maskConf':
+        return maskConfUri;
+      case 'maskM0':
+        return maskM0Uri;
+      case 'maskOverride':
+        if (!params.maskConnectedOverride) return null;
+        return maskOverridePreviewKind === 'reason' ? maskOverrideReasonUri : maskOverrideUri;
+      case 'maskSilhouette':
+        return params.maskSilhouetteEnabled ? maskSilhouetteUri : null;
       default:
         return result.imageUri;
     }
-  }, [blinkScaleApplied, blinkShowNear, edgeOverlayUri, farUri, nearUri, result, scaledFarUri, viewMode]);
+  }, [
+    blinkScaleApplied,
+    blinkShowNear,
+    edgeOverlayUri,
+    farUri,
+    maskConfUri,
+    maskM0Uri,
+    maskOverrideUri,
+    maskOverrideReasonUri,
+    maskOverridePreviewKind,
+    maskSilhouetteUri,
+    params.maskConnectedOverride,
+    params.maskSilhouetteEnabled,
+    nearUri,
+    result,
+    scaledFarUri,
+    noTranslationPreview,
+    noTranslationUri,
+    nearFallbackOffPreview,
+    nearFallbackOffUri,
+    sharpWindowPreview,
+    sharpWindowUri,
+    sharpFarAlignedPreview,
+    sharpFarAlignedUri,
+    subjectLocalAlign,
+    subjectLocalUri,
+    viewMode,
+  ]);
+
+  const tabLabelForView = useCallback((mode: ResultViewMode) => {
+    const row = [...VIEW_TABS, ...MASK_DEBUG_TABS, ...(__DEV__ ? DEV_VIEW_TABS : [])].find(
+      (t) => t.id === mode,
+    );
+    return row?.label ?? mode;
+  }, []);
+
+  const onDiagnosticScreenshot = useCallback(async () => {
+    if (!previewUri || diagScreenshotBusy) return;
+    setDiagScreenshotBusy(true);
+    setNotice('');
+    try {
+      const captureHms = await captureTimeFromNearUri(nearUri);
+      const diagOpts = buildDiagnosticOpts();
+      let report = null;
+      if (diagOpts != null) {
+        setNotice('診断を取得中…');
+        try {
+          report = await collectDiagnosticReportData({ ...diagOpts, includePassthrough: false });
+        } catch (collectErr) {
+          logError('result', 'diag screenshot collect failed', collectErr);
+          setNotice('診断の一部を省略して画像を生成中…');
+        }
+      }
+      setNotice('画像を生成中…');
+      const cacheUri = await encodeDiagnosticScreenshot(
+        previewUri,
+        {
+          appVersion: APP_DISPLAY_VERSION,
+          captureSerial: state.sessionCaptureSerial,
+          tabLabel: tabLabelForView(viewMode),
+          viewMode,
+          maskConnectedOverride: params.maskConnectedOverride,
+          maskSilhouetteEnabled: params.maskSilhouetteEnabled,
+          subjectLocalAlign,
+          noTranslationPreview,
+          nearFallbackOffPreview,
+          sharpWindowRadiusPreview: sharpWindowPreview ? DIAG_MASK_SHARP_WINDOW_RADIUS : null,
+          sharpFarAlignedPreview,
+          appliedScale: result?.scaleCorrection?.appliedScale ?? null,
+          viewScope: '全体',
+          fusionTotalMs: result?.timings.totalMs ?? null,
+          captureTimeHms: captureHms,
+          switchedAtHms: formatCaptureTimeHms(new Date()),
+        },
+        report,
+      );
+      const dest = await saveCacheUriToGallery(cacheUri);
+      setNotice(
+        dest === 'gallery'
+          ? '状態つきスクショをギャラリーに保存しました'
+          : '権限がないため共有シートを開きました',
+      );
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : '状態つきスクショの保存に失敗しました');
+    } finally {
+      setDiagScreenshotBusy(false);
+    }
+  }, [
+    buildDiagnosticOpts,
+    diagScreenshotBusy,
+    nearUri,
+    noTranslationPreview,
+    nearFallbackOffPreview,
+    sharpWindowPreview,
+    sharpFarAlignedPreview,
+    params.maskConnectedOverride,
+    params.maskSilhouetteEnabled,
+    previewUri,
+    result,
+    state.sessionCaptureSerial,
+    subjectLocalAlign,
+    tabLabelForView,
+    viewMode,
+  ]);
+
+  const onFiveDiagnosticScreenshots = useCallback(async () => {
+    if (!result?.imageUri || !nearUri || !farUri || diagFiveBusy || diagScreenshotBusy || running) return;
+    setDiagFiveBusy(true);
+    setDiagFiveProgress('');
+    setNotice('');
+    const uiSaved: FiveScreenshotUiSnapshot = {
+      viewMode,
+      subjectLocalAlign,
+      noTranslationPreview,
+      nearFallbackOffPreview,
+      sharpWindowRadiusPreview: sharpWindowPreview ? DIAG_MASK_SHARP_WINDOW_RADIUS : null,
+      sharpFarAlignedPreview,
+    };
+    const plan = planFiveDiagnosticScreenshots(result);
+    const activeTotal = plan.filter((p) => !p.skip).length;
+    let done = 0;
+    const failures: string[] = [];
+    const skipped: string[] = [];
+    let report: import('@/perf/diagnosticReport').DiagnosticReportData | null = null;
+    try {
+      const captureHms = await captureTimeFromNearUri(nearUri);
+      const diagOpts = buildDiagnosticOpts();
+      if (diagOpts != null) {
+        setNotice('診断を取得中…');
+        try {
+          report = await collectDiagnosticReportData({ ...diagOpts, includePassthrough: false });
+        } catch (collectErr) {
+          logError('result', 'diag five collect failed', collectErr);
+        }
+      }
+      const resolveCtx: ResolveFiveShotContext = {
+        result,
+        params,
+        nearUri,
+        farUri,
+        nearPoint: source?.nearPoint ?? DEFAULT_NEAR,
+      };
+      const metaBase = {
+        appVersion: APP_DISPLAY_VERSION,
+        captureSerial: state.sessionCaptureSerial,
+        maskConnectedOverride: params.maskConnectedOverride,
+        maskSilhouetteEnabled: params.maskSilhouetteEnabled,
+        nearFallbackOffPreview: false,
+        sharpWindowRadiusPreview: null,
+        sharpFarAlignedPreview: false,
+        appliedScale: result.scaleCorrection?.appliedScale ?? null,
+        viewScope: '全体' as const,
+        fusionTotalMs: result.timings.totalMs ?? null,
+        captureTimeHms: captureHms,
+        switchedAtHms: formatCaptureTimeHms(new Date()),
+      };
+      for (const shot of plan) {
+        setDiagFiveProgress(`${shot.index}/${plan.length} ${shot.label}`);
+        if (shot.skip) {
+          skipped.push(shot.label);
+          continue;
+        }
+        try {
+          if (shot.kind === 'short_report') {
+            const at = new Date();
+            const r = await saveShortDiagnosticReportArtifact(
+              report,
+              {
+                ...metaBase,
+                tabLabel: shot.tabLabel,
+                viewMode: shot.viewMode,
+                subjectLocalAlign: false,
+                noTranslationPreview: false,
+                nearFallbackOffPreview: false,
+                sharpWindowRadiusPreview: null,
+                sharpFarAlignedPreview: false,
+              },
+              at,
+            );
+            if (!r.saved) failures.push(shot.label);
+            else {
+              done += 1;
+              if (r.mode === 'image') skipped.push('短縮診断は画像に焼き込み保存');
+            }
+            continue;
+          }
+          const previewForShot = await resolveFiveShotPreviewUri(shot, resolveCtx);
+          if (!previewForShot) {
+            failures.push(shot.label);
+            continue;
+          }
+          const cacheUri = await encodeDiagnosticScreenshot(
+            previewForShot,
+            {
+              ...metaBase,
+              tabLabel: shot.tabLabel,
+              viewMode: shot.viewMode,
+              subjectLocalAlign: shot.subjectLocalAlign,
+              noTranslationPreview: shot.noTranslationPreview,
+              nearFallbackOffPreview: shot.nearFallbackOff ?? false,
+              sharpWindowRadiusPreview: shot.sharpWindowRadius ?? null,
+              sharpFarAlignedPreview: shot.sharpFarAligned ?? false,
+              viewScope:
+                shot.kind === 'subject_crop'
+                  ? (resolveCtx.subjectCropFromMask?.mode ?? '点中心')
+                  : metaBase.viewScope,
+            },
+            report,
+            shot.filenameTag,
+          );
+          await saveCacheUriToGallery(cacheUri);
+          done += 1;
+        } catch (e) {
+          logError('result', `diag five shot failed: ${shot.id}`, e);
+          failures.push(shot.label);
+        }
+      }
+      const parts: string[] = [];
+      parts.push(`診断スクショ: ${done}/${activeTotal} 枚をギャラリーに保存`);
+      if (skipped.length > 0) parts.push(DIAG_FIVE_SHOT_SKIP_NOTRANS_REASON);
+      if (failures.length > 0) parts.push(`失敗: ${failures.join('、')}`);
+      setNotice(parts.join(' / '));
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : '診断5枚スクショに失敗しました');
+    } finally {
+      setViewMode(uiSaved.viewMode);
+      setSubjectLocalAlign(uiSaved.subjectLocalAlign);
+      setNoTranslationPreview(uiSaved.noTranslationPreview);
+      setNearFallbackOffPreview(uiSaved.nearFallbackOffPreview);
+      setSharpWindowPreview(uiSaved.sharpWindowRadiusPreview === DIAG_MASK_SHARP_WINDOW_RADIUS);
+      setSharpFarAlignedPreview(uiSaved.sharpFarAlignedPreview);
+      setDiagFiveBusy(false);
+      setDiagFiveProgress('');
+    }
+  }, [
+    buildDiagnosticOpts,
+    diagFiveBusy,
+    diagScreenshotBusy,
+    farUri,
+    nearUri,
+    params,
+    result,
+    running,
+    source?.nearPoint,
+    state.sessionCaptureSerial,
+    subjectLocalAlign,
+    noTranslationPreview,
+    nearFallbackOffPreview,
+    sharpWindowPreview,
+    sharpFarAlignedPreview,
+    viewMode,
+  ]);
 
   const patch = useCallback(
     (p: Partial<typeof params>) => {
@@ -248,6 +1125,92 @@ export default function ResultScreen() {
     },
     [dispatch],
   );
+
+  const runOverrideCompare = useCallback(async () => {
+    if (!nearUri || !farUri || !source) return;
+    setCompareRunning(true);
+    setCompareProgress('比較 準備中…');
+    try {
+      let manualMask;
+      if (state.manualMaskUri) {
+        manualMask = (await loadImage(state.manualMaskUri)).image;
+      }
+      const cells = await runMaskOverrideCompare({
+        nearUri,
+        farUri,
+        baseParams: params,
+        outputLongSide: PREVIEW_FUSION_LONG_SIDE,
+        fuseOptions: {
+          referenceUriForPsnr: refPsnr,
+          manualMask,
+          subjectPoint: source.nearPoint ?? DEFAULT_NEAR,
+          orientation: source.nearOrientation,
+          maskPostProcess: DEFAULT_MASK_POST_PROCESS_STAGE,
+          preloadNearBeforeFusion: state.captureSettings.preloadNearBeforeFusion,
+        },
+        onProgress: (index, total, preset) => {
+          setCompareProgress(`比較 ${index}/${total}（${preset.label}）`);
+        },
+      });
+      setCompareCells(cells);
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : '比較に失敗しました');
+    } finally {
+      setCompareRunning(false);
+      setCompareProgress('');
+    }
+  }, [
+    farUri,
+    nearUri,
+    params,
+    refPsnr,
+    source,
+    state.captureSettings.preloadNearBeforeFusion,
+    state.manualMaskUri,
+  ]);
+
+  const runLegacyCompare = useCallback(async () => {
+    if (!nearUri || !farUri || !source) return;
+    setLegacyCompareRunning(true);
+    setLegacyCompareProgress('旧設定比較 準備中…');
+    try {
+      let manualMask;
+      if (state.manualMaskUri) {
+        manualMask = (await loadImage(state.manualMaskUri)).image;
+      }
+      const cells = await runMaskLegacyCompare({
+        nearUri,
+        farUri,
+        baseParams: params,
+        outputLongSide: PREVIEW_FUSION_LONG_SIDE,
+        subjectPoint: source.nearPoint ?? DEFAULT_NEAR,
+        backgroundPoint: source.farPoint ?? DEFAULT_FAR,
+        fuseOptions: {
+          referenceUriForPsnr: refPsnr,
+          manualMask,
+          orientation: source.nearOrientation,
+          preloadNearBeforeFusion: state.captureSettings.preloadNearBeforeFusion,
+        },
+        onProgress: (index, total, preset) => {
+          setLegacyCompareProgress(`旧設定比較 ${index}/${total}（${preset.label}）`);
+        },
+      });
+      setLegacyCompareCells(cells);
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : '旧設定比較に失敗しました');
+    } finally {
+      setLegacyCompareRunning(false);
+      setLegacyCompareProgress('');
+    }
+  }, [
+    farUri,
+    nearUri,
+    params,
+    refPsnr,
+    source,
+    state.captureSettings.preloadNearBeforeFusion,
+    state.manualMaskUri,
+  ]);
 
   const onSave = async () => {
     if (!nearUri || !farUri) return;
@@ -267,6 +1230,7 @@ export default function ResultScreen() {
         referenceUriForPsnr: refPsnr,
         subjectPoint: source?.nearPoint,
         orientation: source?.nearOrientation,
+        maskPostProcess: maskPostStage,
       });
       await loadImage(cacheUri);
       const dest = await saveCacheUriToGallery(cacheUri);
@@ -289,15 +1253,31 @@ export default function ResultScreen() {
   }
 
   return (
-    <>
-      <Stack.Screen options={{ title: '合成結果' }} />
+    <View style={styles.screen}>
+      <Stack.Screen
+        options={{
+          title: `合成結果 ${APP_DISPLAY_VERSION}`,
+          headerBackVisible: true,
+          gestureEnabled: true,
+        }}
+      />
       <ScrollView contentContainerStyle={styles.container}>
+        <Text style={styles.versionTag}>JS {APP_DISPLAY_VERSION}</Text>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.tabRow}>
           {VIEW_TABS.map((t) => (
             <Pressable
               key={t.id}
               onPress={() => setViewMode(t.id)}
               style={[styles.tab, viewMode === t.id && styles.tabActive]}
+            >
+              <Text style={styles.tabText}>{t.label}</Text>
+            </Pressable>
+          ))}
+          {MASK_DEBUG_TABS.map((t) => (
+            <Pressable
+              key={t.id}
+              onPress={() => setViewMode(t.id)}
+              style={[styles.tab, styles.tabDev, viewMode === t.id && styles.tabActive]}
             >
               <Text style={styles.tabText}>{t.label}</Text>
             </Pressable>
@@ -316,14 +1296,66 @@ export default function ResultScreen() {
         </ScrollView>
 
         {previewUri ? (
-          <Image source={{ uri: previewUri }} style={styles.preview} resizeMode="contain" />
+          <Pressable
+            onPress={(e) => onPreviewTap(e.nativeEvent.locationX, e.nativeEvent.locationY)}
+            style={[styles.preview, { width: previewBoxW, height: previewBoxH }]}
+          >
+            <Image source={{ uri: previewUri }} style={styles.previewFill} resizeMode="contain" />
+          </Pressable>
         ) : (
           <View style={[styles.preview, styles.previewEmpty]}>
             <Text style={styles.msg}>
-              {viewMode === 'edgeOverlay' && edgeOverlayBusy ? 'エッジ画像を生成中…' : 'プレビューを生成中…'}
+              {viewMode === 'edgeOverlay' && edgeOverlayBusy
+                ? 'エッジ画像を生成中…'
+                : (viewMode === 'maskConf' ||
+                      viewMode === 'maskM0' ||
+                      viewMode === 'maskOverride' ||
+                      viewMode === 'maskSilhouette') &&
+                    maskDebugBusy
+                  ? 'マスク中間画像を生成中…'
+                  : viewMode === 'maskOverride' && !params.maskConnectedOverride
+                    ? '連結上書きを ON にしてください'
+                    : viewMode === 'maskSilhouette' && !params.maskSilhouetteEnabled
+                      ? 'シルエットを ON にしてください'
+                      : 'プレビューを生成中…'}
             </Text>
           </View>
         )}
+
+        {viewMode === 'maskOverride' && params.maskConnectedOverride ? (
+          <View style={styles.overrideKindRow}>
+            <Pressable
+              onPress={() => setMaskOverridePreviewKind('flags')}
+              style={[
+                styles.overrideKindBtn,
+                maskOverridePreviewKind === 'flags' && styles.overrideKindBtnActive,
+              ]}
+            >
+              <Text style={styles.tabText}>上書きマップ</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => setMaskOverridePreviewKind('reason')}
+              style={[
+                styles.overrideKindBtn,
+                maskOverridePreviewKind === 'reason' && styles.overrideKindBtnActive,
+              ]}
+            >
+              <Text style={styles.tabText}>拒否理由</Text>
+            </Pressable>
+          </View>
+        ) : null}
+        {viewMode === 'maskOverride' && maskOverridePreviewKind === 'reason' ? (
+          <Text style={styles.hintDev}>
+            白=塗り / 赤=色 / 青=FAR尖 / 黄=NEAR尖 / 灰=距離 / 黒=未接続
+          </Text>
+        ) : null}
+
+        <Text style={styles.hintProbe}>画像タップで作業解像度のマスク指標（中心・3×3平均）</Text>
+        {pointSampleText ? (
+          <Text selectable style={styles.pointSample}>
+            {pointSampleText}
+          </Text>
+        ) : null}
 
         {__DEV__ && viewMode === 'edgeOverlay' ? (
           <View style={styles.switchRow}>
@@ -336,7 +1368,7 @@ export default function ResultScreen() {
         {__DEV__ && viewMode === 'blink' ? (
           <View style={styles.switchRow}>
             <Text style={styles.switchLabel}>
-              {blinkScaleApplied ? 'FARは拡大率補正後' : 'FARは補正前'}
+              {blinkScaleApplied ? 'FARは補正後（拡大率・平行移動）' : 'FARは補正前'}
             </Text>
             <Switch value={blinkScaleApplied} onValueChange={setBlinkScaleApplied} />
           </View>
@@ -368,6 +1400,162 @@ export default function ResultScreen() {
               <MetricRow key={k} label={k} value={`${Math.round(v)} ms`} />
             ))}
         </View>
+
+        <PrimaryButton
+          label={MASK_POST_STAGE_BUTTON_LABEL[maskPostStage]}
+          onPress={() => {
+            dispatch({
+              type: 'SET_MASK_POST_PROCESS_STAGE',
+              payload: nextMaskPostProcessStage(maskPostStage),
+            });
+            setPreviewMode(true);
+          }}
+          disabled={running}
+          style={{ marginBottom: 8, backgroundColor: '#2a3a4a' }}
+        />
+
+        <View style={styles.switchRow}>
+          <Text style={styles.switchLabel}>
+            被写体局所補正
+            {subjectLocalBusy
+              ? '（計測中…）'
+              : subjectLocalResidualPx
+                ? ` dx${subjectLocalResidualPx.dx >= 0 ? '+' : ''}${subjectLocalResidualPx.dx.toFixed(1)} dy${subjectLocalResidualPx.dy >= 0 ? '+' : ''}${subjectLocalResidualPx.dy.toFixed(1)}px`
+                : '（OFF時は未計測）'}
+          </Text>
+          <Switch
+            value={subjectLocalAlign}
+            onValueChange={setSubjectLocalAlign}
+            disabled={!result || subjectLocalBusy || running}
+          />
+        </View>
+        {subjectLocalAlign ? (
+          <Text style={styles.hintProbe}>
+            合成タブで表示のみ変更（マスク0.5〜0.85でFARに局所ズレ160の被写体残差を追加）
+          </Text>
+        ) : null}
+
+        <View style={styles.switchRow}>
+          <Text style={styles.switchLabel}>
+            平行移動を使わない
+            {noTranslationBusy
+              ? '（再ブレンド中…）'
+              : result?.postScaleTranslation?.applied
+                ? `（本番 dx${result.postScaleTranslation.appliedDx.toFixed(1)} dy${result.postScaleTranslation.appliedDy.toFixed(1)}→0）`
+                : '（本番も平行移動なし）'}
+          </Text>
+          <Switch
+            value={noTranslationPreview}
+            onValueChange={setNoTranslationPreview}
+            disabled={!result || noTranslationBusy || running || subjectLocalBusy}
+          />
+        </View>
+        {noTranslationPreview && !subjectLocalAlign ? (
+          <Text style={styles.hintProbe}>
+            合成タブ: 拡大率のみで再ブレンド（postScaleTranslation 未適用・診断プレビュー）
+          </Text>
+        ) : null}
+
+        <View style={styles.switchRow}>
+          <Text style={styles.switchLabel}>
+            NEARフォールバックOFF
+            {nearFallbackOffBusy
+              ? '（再ブレンド中…）'
+              : '（低テクスチャ補完なし・診断プレビュー）'}
+          </Text>
+          <Switch
+            value={nearFallbackOffPreview}
+            onValueChange={setNearFallbackOffPreview}
+            disabled={
+              !result ||
+              nearFallbackOffBusy ||
+              running ||
+              subjectLocalBusy ||
+              subjectLocalAlign ||
+              noTranslationPreview ||
+              sharpWindowPreview ||
+              sharpFarAlignedPreview
+            }
+          />
+        </View>
+        {nearFallbackOffPreview && !subjectLocalAlign && !noTranslationPreview ? (
+          <Text style={styles.hintProbe}>合成タブ: マスクを NEAR フォールバック無しで作り直して再ブレンド</Text>
+        ) : null}
+
+        <View style={styles.switchRow}>
+          <Text style={styles.switchLabel}>
+            鮮鋭度窓半径3
+            {sharpWindowBusy
+              ? '（再ブレンド中…）'
+              : `（既定6→${DIAG_MASK_SHARP_WINDOW_RADIUS}・診断プレビュー）`}
+          </Text>
+          <Switch
+            value={sharpWindowPreview}
+            onValueChange={setSharpWindowPreview}
+            disabled={
+              !result ||
+              sharpWindowBusy ||
+              running ||
+              subjectLocalBusy ||
+              subjectLocalAlign ||
+              noTranslationPreview ||
+              nearFallbackOffPreview ||
+              sharpFarAlignedPreview
+            }
+          />
+        </View>
+        {sharpWindowPreview && !subjectLocalAlign && !noTranslationPreview && !nearFallbackOffPreview ? (
+          <Text style={styles.hintProbe}>合成タブ: 鮮鋭度窓半径3でマスク輪郭を再生成して再ブレンド</Text>
+        ) : null}
+
+        <View style={styles.switchRow}>
+          <Text style={styles.switchLabel}>
+            鮮鋭度FAR合わせ後
+            {sharpFarAlignedBusy ? '（再ブレンド中…）' : '（合成と同じ幾何でFAR鮮鋭度→マスク）'}
+          </Text>
+          <Switch
+            value={sharpFarAlignedPreview}
+            onValueChange={setSharpFarAlignedPreview}
+            disabled={
+              !result ||
+              sharpFarAlignedBusy ||
+              running ||
+              subjectLocalBusy ||
+              subjectLocalAlign ||
+              noTranslationPreview ||
+              nearFallbackOffPreview ||
+              sharpWindowPreview
+            }
+          />
+        </View>
+        {sharpFarAlignedPreview &&
+        !subjectLocalAlign &&
+        !noTranslationPreview &&
+        !nearFallbackOffPreview &&
+        !sharpWindowPreview ? (
+          <Text style={styles.hintProbe}>
+            合成タブ: alignOffset・拡大率・平行移動後の FAR から鮮鋭度を計算してマスク再生成
+          </Text>
+        ) : null}
+
+        <PrimaryButton
+          label={diagScreenshotBusy ? '状態つきスクショ保存中…' : '状態つきスクショ'}
+          onPress={() => void onDiagnosticScreenshot()}
+          disabled={!previewUri || diagScreenshotBusy || diagFiveBusy || running}
+          style={{ marginBottom: 8, backgroundColor: '#3a3a5a' }}
+        />
+        <PrimaryButton
+          label={
+            diagFiveBusy
+              ? diagFiveProgress
+                ? `診断5枚スクショ ${diagFiveProgress}…`
+                : '診断5枚スクショ準備中…'
+              : '診断5枚スクショ'
+          }
+          onPress={() => void onFiveDiagnosticScreenshots()}
+          disabled={!result?.imageUri || diagFiveBusy || diagScreenshotBusy || running}
+          style={{ marginBottom: 8, backgroundColor: '#2d4a3a' }}
+        />
 
         <LabeledSlider
           label="閾値"
@@ -407,6 +1595,117 @@ export default function ResultScreen() {
           <Text style={styles.switchLabel}>色合わせ（簡易）</Text>
           <Switch value={params.colorMatch} onValueChange={(v) => patch({ colorMatch: v })} />
         </View>
+        <View style={styles.switchRow}>
+          <Text style={styles.switchLabel}>連結上書き（アクスタ対策）</Text>
+          <Switch
+            value={params.maskConnectedOverride}
+            onValueChange={(v) => patch({ maskConnectedOverride: v })}
+          />
+        </View>
+        <View style={styles.switchRow}>
+          <Text style={styles.switchLabel}>シルエット内側 NEAR 固定</Text>
+          <Switch
+            value={params.maskSilhouetteEnabled}
+            onValueChange={(v) => patch({ maskSilhouetteEnabled: v })}
+          />
+        </View>
+        {params.maskConnectedOverride ? (
+          <>
+            <LabeledSlider
+              label="連結色許容"
+              value={params.maskOverrideColorDist}
+              minimumValue={0.05}
+              maximumValue={0.3}
+              step={0.01}
+              onValueChange={(v) => patch({ maskOverrideColorDist: v })}
+            />
+            <LabeledSlider
+              label="連結最大距離(px)"
+              value={params.maskOverrideMaxRadiusPx}
+              minimumValue={40}
+              maximumValue={400}
+              step={8}
+              onValueChange={(v) => patch({ maskOverrideMaxRadiusPx: Math.round(v) })}
+            />
+            <LabeledSlider
+              label="FAR鮮鋭上限（洪水）"
+              value={params.maskOverrideFarSharpMax}
+              minimumValue={0.01}
+              maximumValue={0.2}
+              step={0.001}
+              onValueChange={(v) => patch({ maskOverrideFarSharpMax: v })}
+            />
+          </>
+        ) : null}
+        {params.maskSilhouetteEnabled ? (
+          <>
+            <LabeledSlider
+              label="シルエット closing(px@256)"
+              value={params.maskSilhouetteCloseRadius}
+              minimumValue={2}
+              maximumValue={24}
+              step={1}
+              onValueChange={(v) => patch({ maskSilhouetteCloseRadius: Math.round(v) })}
+            />
+            <LabeledSlider
+              label="シルエット収縮(px@256)"
+              value={params.maskSilhouetteShrinkPx}
+              minimumValue={0}
+              maximumValue={8}
+              step={1}
+              onValueChange={(v) => patch({ maskSilhouetteShrinkPx: Math.round(v) })}
+            />
+          </>
+        ) : null}
+        {result?.maskSilhouette ? (
+          <Text style={styles.hintProbe}>
+            シルエット {Math.round(result.maskSilhouette.ms)}ms / NEAR追加{' '}
+            {(result.maskSilhouette.addedRatio * 100).toFixed(1)}% 画素
+          </Text>
+        ) : null}
+        {result?.maskOverride ? (
+          <>
+            <Text style={styles.hintProbe}>
+              上書き {Math.round(result.maskOverride.ms)}ms /{' '}
+              {(result.maskOverride.overrideRatio * 100).toFixed(1)}% 画素
+            </Text>
+            <Text selectable style={styles.hintProbe}>
+              {formatFloodRejectShortLine(result.maskOverride.floodRejectPct)}
+            </Text>
+          </>
+        ) : null}
+
+        <View style={styles.compareBtnRow}>
+          <PrimaryButton
+            label="比較（連結 4）"
+            onPress={() => void runOverrideCompare()}
+            disabled={running || compareRunning || legacyCompareRunning || !nearUri || !farUri}
+            style={[styles.compareBtn, { backgroundColor: '#3a4a3a' }]}
+          />
+          <PrimaryButton
+            label="旧設定比較"
+            onPress={() => void runLegacyCompare()}
+            disabled={running || compareRunning || legacyCompareRunning || !nearUri || !farUri}
+            style={[styles.compareBtn, { backgroundColor: '#4a3a4a' }]}
+          />
+        </View>
+        {compareRunning && compareProgress ? (
+          <Text style={styles.hintProbe}>{compareProgress}</Text>
+        ) : null}
+        {legacyCompareRunning && legacyCompareProgress ? (
+          <Text style={styles.hintProbe}>{legacyCompareProgress}</Text>
+        ) : null}
+        {compareCells && nearUri && farUri ? (
+          <MaskOverrideCompareGrid
+            cells={compareCells}
+            nearUri={nearUri}
+            farUri={farUri}
+            baseParams={params}
+            subjectPoint={source.nearPoint ?? DEFAULT_NEAR}
+            maskPostStage={DEFAULT_MASK_POST_PROCESS_STAGE}
+          />
+        ) : null}
+        {legacyCompareCells ? <MaskLegacyCompareGrid cells={legacyCompareCells} /> : null}
 
         <View style={styles.switchRow}>
           <Text style={styles.switchLabel}>手動マスク編集（M9）</Text>
@@ -455,6 +1754,7 @@ export default function ResultScreen() {
             passthroughReport={passthroughReport}
             diagCopyBusy={diagCopyBusy}
             onCopyDiagnostics={onCopyDiagnostics}
+            onCopyShortDiagnostics={onCopyShortDiagnostics}
           />
         ) : null}
 
@@ -466,7 +1766,16 @@ export default function ResultScreen() {
         />
         <PrimaryButton
           label={S.retake}
-          onPress={() => router.push(source.from === 'capture' ? '/capture' : '/import')}
+          onPress={() => {
+            setMaskDebugBusy(false);
+            setDiagCopyBusy(false);
+            setPointSampleBusy(false);
+            setCompareRunning(false);
+            setLegacyCompareRunning(false);
+            setSubjectLocalBusy(false);
+            setSubjectLocalAlign(false);
+            router.replace(source.from === 'capture' ? '/capture' : '/import');
+          }}
           style={{ marginTop: 10, backgroundColor: '#444' }}
         />
         <PrimaryButton
@@ -476,16 +1785,54 @@ export default function ResultScreen() {
         />
       </ScrollView>
       <ProgressOverlay
-        visible={running || saveBusy || diagCopyBusy}
-        message={diagCopyBusy ? '診断を収集中…' : saveBusy ? '保存中…' : stage || '合成中…'}
+        visible={
+          focused &&
+          (running ||
+            saveBusy ||
+            diagCopyBusy ||
+            diagScreenshotBusy ||
+            diagFiveBusy ||
+            compareRunning ||
+            legacyCompareRunning)
+        }
+        message={
+          legacyCompareProgress
+            ? legacyCompareProgress
+            : compareProgress
+              ? compareProgress
+              : diagFiveBusy && diagFiveProgress
+                ? `診断5枚スクショ ${diagFiveProgress}`
+                : diagFiveBusy
+                  ? '診断5枚スクショ準備中…'
+                  : diagScreenshotBusy
+                    ? '状態つきスクショ保存中…'
+                    : diagCopyBusy
+                      ? '診断を収集中…'
+                      : saveBusy
+                        ? '保存中…'
+                        : stage === '読込'
+                          ? '画像を読込中…（大きい写真は数十秒かかります）'
+                          : stage || '合成中…'
+        }
       />
-    </>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
+  screen: { flex: 1 },
   container: { padding: 16, paddingBottom: 40 },
+  versionTag: {
+    color: '#8ab4ff',
+    fontSize: 12,
+    fontWeight: '700',
+    marginBottom: 6,
+    letterSpacing: 0.5,
+  },
+  compareBtnRow: { flexDirection: 'row', gap: 8, marginTop: 8 },
+  compareBtn: { flex: 1, paddingVertical: 10 },
   preview: { width: '100%', height: 280, backgroundColor: '#000', borderRadius: 8 },
+  previewFill: { width: '100%', height: '100%' },
   previewEmpty: { justifyContent: 'center', alignItems: 'center' },
   timings: { marginVertical: 12, padding: 8, backgroundColor: '#1a1a1a', borderRadius: 8 },
   switchRow: {
@@ -506,7 +1853,28 @@ const styles = StyleSheet.create({
   tabActive: { backgroundColor: '#2a4a8a' },
   tabDev: { borderWidth: 1, borderColor: '#3a5a9a' },
   tabText: { color: '#ddd', fontSize: 12 },
+  overrideKindRow: { flexDirection: 'row', marginTop: 8, marginBottom: 4 },
+  overrideKindBtn: {
+    flex: 1,
+    paddingVertical: 8,
+    marginRight: 6,
+    backgroundColor: '#222',
+    borderRadius: 6,
+    alignItems: 'center',
+  },
+  overrideKindBtnActive: { backgroundColor: '#2a4a8a' },
   hintDev: { color: '#7a9acc', fontSize: 11, marginBottom: 6 },
+  hintProbe: { color: '#8a8a8a', fontSize: 11, marginTop: 6, marginBottom: 4 },
+  pointSample: {
+    color: '#c8e6ff',
+    fontSize: 11,
+    lineHeight: 16,
+    fontFamily: 'monospace',
+    backgroundColor: '#1a1a1a',
+    padding: 8,
+    borderRadius: 6,
+    marginBottom: 8,
+  },
   notice: { color: '#7ee787', marginTop: 8 },
   center: { flex: 1, justifyContent: 'center', padding: 24 },
   msg: { color: '#888', textAlign: 'center' },

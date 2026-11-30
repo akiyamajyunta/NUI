@@ -84,6 +84,42 @@ export type ScaleCorrectionReport = {
   fineAdoptMinNcc: number;
 };
 
+/** 拡大率適用後の平行移動。分析pxは精密段（長辺160）の座標 */
+export type PostScaleTranslationProbe = {
+  analysisLongSide: number;
+  coarseLongSide: number;
+  translationRangePx: number;
+  translationStepPx: number;
+  fineRadiusPx: number;
+  appliedScale: number;
+  coarseDx: number;
+  coarseDy: number;
+  coarseMs: number;
+  /** サブピクセル込みの精密結果（分析px） */
+  bestDx: number;
+  bestDy: number;
+  fineMs: number;
+  /** 出力画像のpxに換算した推定移動（適用前の値） */
+  dxOutput: number;
+  dyOutput: number;
+  outputWidth: number;
+  outputHeight: number;
+  /** scale 適用・平行移動 0 の NCC */
+  nccAtScaleZeroShift: number;
+  bestNcc: number;
+  /** bestNcc − nccAtScaleZeroShift */
+  nccGain: number;
+  ms: number;
+  /** これ未満の改善量では平行移動を適用しない */
+  minGain: number;
+  applied: boolean;
+  /** 出力px。未適用のときは 0 */
+  appliedDx: number;
+  appliedDy: number;
+  nccBefore: number;
+  nccAfter: number;
+};
+
 export type FusionParams = {
   workLongSide: number;
   sharpWindowRadius: number;
@@ -103,6 +139,114 @@ export type FusionParams = {
   scaleAdoptMin: number;
   /** 粗最良 scale の採用上限（これ超ならフォールバック）。既定 1.08 */
   scaleAdoptMax: number;
+  /** 平行移動の NCC 改善がこれ未満なら適用しない。既定 0.003 */
+  translationMinGain: number;
+  /** 連結上書き（被写体点・色差） */
+  maskConnectedOverride: boolean;
+  maskOverrideColorDist: number;
+  maskOverrideMaxRadiusPx: number;
+  maskOverrideFarSharpMax: number;
+  maskSilhouetteEnabled: boolean;
+  maskSilhouetteCloseRadius: number;
+  maskSilhouetteShrinkPx: number;
+};
+
+export type FloodRejectPct = import('@/fusion/floodFillDiag').FloodRejectPct;
+
+export type MaskOverrideReport = {
+  ms: number;
+  overrideRatio: number;
+  floodCount: number;
+  colorFixCount: number;
+  floodRejectPct: FloodRejectPct;
+};
+
+export type MaskSilhouetteStageMs = {
+  down: number;
+  bin: number;
+  cc: number;
+  close: number;
+  hole: number;
+  shrink: number;
+  blur: number;
+  merge: number;
+  readback?: number;
+  upload?: number;
+};
+
+export type MaskSilhouetteReport = {
+  ms: number;
+  addedRatio: number;
+  regionRatio: number;
+  lowW: number;
+  lowH: number;
+  stages: MaskSilhouetteStageMs;
+};
+
+export type ImageLoadTiming = {
+  readMs: number;
+  decodeMs: number;
+  orientationMs: number;
+  gpuMs: number;
+  /** true のとき向きの適用はデコード内（Skia が EXIF を適用） */
+  orientationIncludedInDecode: boolean;
+  fileSizeBytes: number | null;
+  readApi: string;
+  bufferNote: string;
+  /** 1回目が遅いときの2回目 fromURI 時間（NEAR のみ・キャッシュ判別） */
+  repeatReadMs: number | null;
+};
+
+export type NearPreloadClearReason =
+  | 'none'
+  | 're_shutter'
+  | 'result_unmount'
+  | 'home_screen'
+  | 'superseded';
+
+export type NearPreloadConsumeState =
+  | 'not_attempted'
+  | 'no_entry'
+  | 'uri_mismatch'
+  | 'consumed'
+  | 'load_failed'
+  | 'disabled';
+
+export type NearPreloadTrace = {
+  msFromCaptureToPreloadStart: number | null;
+  msFromCaptureToPreloadComplete: number | null;
+  lastClearReason: NearPreloadClearReason;
+  consumeState: NearPreloadConsumeState;
+  consumeHadEntry: boolean;
+  consumeEntryUri: string | null;
+  consumeRequestedUri: string | null;
+  loadError: string | null;
+  unusedReason: string | null;
+  /** 破棄／消費が起きた箇所（診断用） */
+  discardSite: string | null;
+  /** セッション内の startNearPreload 呼び出し回数 */
+  startCount: number;
+};
+
+export type NearPreloadDiagnostic = NearPreloadTrace & {
+  enabled: boolean;
+  used: boolean;
+  totalMs: number | null;
+  completedBeforeFuse: boolean | null;
+  /** 合成ブロック内で省けた NEAR ファイル読込相当（ms） */
+  estimatedLoadSavedMs: number | null;
+};
+
+export type FusionLoadDetail = {
+  near: ImageLoadTiming;
+  far: ImageLoadTiming;
+  memoryBeforeBytes: number | null;
+  memoryAfterBytes: number | null;
+  /** 直前の撮影完了からの経過。撮影していないときは null */
+  msSincePreviousCapture: number | null;
+  /** 撮影完了から合成側のファイル読込開始まで */
+  msFromCaptureToLoadStart: number | null;
+  nearPreload: NearPreloadDiagnostic;
 };
 
 export type FusionTimings = {
@@ -112,6 +256,16 @@ export type FusionTimings = {
   blendMs: number;
   encodeMs: number;
   totalMs: number;
+  /** 広域ぼかし＋低テクスチャ補完パス（NEAR フォールバック含む） */
+  maskLowTextureFillMs: number;
+  /** CPU 穴埋め（オフ時 0） */
+  maskHoleFillMs: number;
+  /** CPU morph closing（オフ時 0） */
+  maskMorphCloseMs: number;
+  /** 連結上書き（オフ時 0） */
+  maskOverrideMs: number;
+  /** シルエット内側 NEAR 固定（オフ時 0） */
+  maskSilhouetteMs: number;
 };
 
 export type FusionDebugUris = {
@@ -136,11 +290,18 @@ export type MaskDiagnostics = {
   quantizationAnalysis?: string;
 };
 
+export type MaskPostProcessStage = import('@/fusion/maskPostProcessStage').MaskPostProcessStage;
+export type MaskPostProcessRuntime = import('@/fusion/maskPostProcessStage').MaskPostProcessRuntime;
+
 export type FusionResult = {
   imageUri: string;
   width: number;
   height: number;
   timings: FusionTimings;
+  /** 合成時に使ったマスク後処理段階（結果画面の切替） */
+  maskPostProcess?: MaskPostProcessRuntime;
+  maskOverride?: MaskOverrideReport | null;
+  maskSilhouette?: MaskSilhouetteReport | null;
   /** ブレンドに実際に適用した offset */
   alignOffset: { dx: number; dy: number };
   /** 探索で得た offset（信頼度不足時も保持） */
@@ -152,6 +313,8 @@ export type FusionResult = {
   maskDiagnostics?: MaskDiagnostics;
   psnrDb?: number;
   scaleCorrection?: ScaleCorrectionReport;
+  postScaleTranslation?: PostScaleTranslationProbe | null;
+  loadDetail?: FusionLoadDetail | null;
 };
 
 export type SyntheticSession = {
@@ -165,6 +328,10 @@ export type ResultViewMode =
   | 'mask'
   | 'sharpNear'
   | 'sharpFar'
+  | 'maskConf'
+  | 'maskM0'
+  | 'maskOverride'
+  | 'maskSilhouette'
   | 'blink'
   | 'edgeOverlay';
 
@@ -187,4 +354,5 @@ export type LoadedImageInfo = {
   height: number;
   uri: string;
   orientation: string;
+  loadTiming?: ImageLoadTiming;
 };
