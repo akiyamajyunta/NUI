@@ -27,6 +27,7 @@ import {
 import { formatCaptureTimeHms, type DiagnosticScreenshotMeta } from '@/imaging/diagnosticScreenshotCore';
 import {
   DIAG_FIVE_SHOT_SKIP_NOTRANS_REASON,
+  FIVE_DIAG_SCREENSHOT_SPECS,
   planFiveDiagnosticScreenshots,
   resolveFiveShotPreviewUri,
   type FiveScreenshotUiSnapshot,
@@ -49,6 +50,7 @@ import { MaskLegacyCompareGrid } from '@/ui/MaskLegacyCompareGrid';
 import { runMaskOverrideCompare } from '@/fusion/runMaskOverrideCompare';
 import { runMaskLegacyCompare } from '@/fusion/runMaskLegacyCompare';
 import { runSharpFarAlignFuseCompare } from '@/fusion/runSharpFarAlignFuseCompare';
+import { runCaptureDataCollect } from '@/fusion/runCaptureDataCollect';
 import { ProgressOverlay } from '@/ui/ProgressOverlay';
 import { ManualMaskEditor } from '@/ui/ManualMaskEditor';
 import { ResultDiagnosticsPanel } from '@/ui/ResultDiagnosticsPanel';
@@ -116,6 +118,8 @@ const DEV_VIEW_TABS: { id: ResultViewMode; label: string }[] = [
   { id: 'edgeOverlay', label: 'エッジ重ね' },
 ];
 
+const DIAG_FULL_SCREENSHOT_LABEL = `診断フルスクショ（最大${FIVE_DIAG_SCREENSHOT_SPECS.length}枚）`;
+
 export default function ResultScreen() {
   const { state, dispatch } = useAppState();
   const source = state.fusionSource;
@@ -162,6 +166,9 @@ export default function ResultScreen() {
   const [sharpFarFuseCompareRunning, setSharpFarFuseCompareRunning] = useState(false);
   const [sharpFarFuseCompareProgress, setSharpFarFuseCompareProgress] = useState('');
   const [sharpFarFuseCompareReport, setSharpFarFuseCompareReport] = useState<string | null>(null);
+  const [captureDataCollectRunning, setCaptureDataCollectRunning] = useState(false);
+  const [captureDataCollectProgress, setCaptureDataCollectProgress] = useState('');
+  const [captureDataCollectReport, setCaptureDataCollectReport] = useState<string | null>(null);
   const [subjectLocalAlign, setSubjectLocalAlign] = useState(false);
   const [subjectLocalUri, setSubjectLocalUri] = useState<string | null>(null);
   const [subjectLocalResidualPx, setSubjectLocalResidualPx] = useState<{ dx: number; dy: number } | null>(
@@ -195,6 +202,7 @@ export default function ResultScreen() {
   const [nearBias010Preview, setNearBias010Preview] = useState(false);
   const [nearBias010Uri, setNearBias010Uri] = useState<string | null>(null);
   const [nearBias010Busy, setNearBias010Busy] = useState(false);
+  const [diagExperimentExpanded, setDiagExperimentExpanded] = useState(false);
   const [diagScreenshotBusy, setDiagScreenshotBusy] = useState(false);
   const [diagFiveBusy, setDiagFiveBusy] = useState(false);
   const [diagFiveProgress, setDiagFiveProgress] = useState('');
@@ -1497,7 +1505,7 @@ export default function ResultScreen() {
       if (failures.length > 0) parts.push(`失敗: ${failures.join('、')}`);
       setNotice(parts.join(' / '));
     } catch (e) {
-      setNotice(e instanceof Error ? e.message : '診断5枚スクショに失敗しました');
+      setNotice(e instanceof Error ? e.message : `${DIAG_FULL_SCREENSHOT_LABEL}に失敗しました`);
     } finally {
       setViewMode(uiSaved.viewMode);
       setSubjectLocalAlign(uiSaved.subjectLocalAlign);
@@ -1628,6 +1636,79 @@ export default function ResultScreen() {
     source,
     state.captureSettings.preloadNearBeforeFusion,
     state.manualMaskUri,
+  ]);
+
+  const runCaptureDataCollectJob = useCallback(async () => {
+    if (!nearUri || !farUri || !source) return;
+    setCaptureDataCollectRunning(true);
+    setCaptureDataCollectProgress('撮影データ収集 準備中…');
+    setCaptureDataCollectReport(null);
+    try {
+      let manualMask;
+      if (state.manualMaskUri) {
+        manualMask = (await loadImage(state.manualMaskUri)).image;
+      }
+      const at = new Date();
+      const captureHms = (await captureTimeFromNearUri(nearUri)) ?? formatCaptureTimeHms(at);
+      const filenameMeta: DiagnosticScreenshotMeta = {
+        appVersion: APP_DISPLAY_VERSION,
+        captureSerial: state.sessionCaptureSerial,
+        tabLabel: '比較',
+        viewMode: 'result',
+        maskConnectedOverride: params.maskConnectedOverride,
+        maskSilhouetteEnabled: params.maskSilhouetteEnabled,
+        subjectLocalAlign: false,
+        subjectLocalWide16Preview: false,
+        noTranslationPreview: false,
+        nearFallbackOffPreview: false,
+        sharpWindowRadiusPreview: null,
+        sharpFarAlignedPreview: false,
+        nearMaskExpandPreview: false,
+        subjectInteriorNearPreview: false,
+        thinLineNearPreview: false,
+        nearBias010Preview: false,
+        appliedScale: result?.scaleCorrection?.appliedScale ?? null,
+        viewScope: '全体',
+        fusionTotalMs: result?.timings.totalMs ?? null,
+        captureTimeHms: captureHms,
+        switchedAtHms: formatCaptureTimeHms(at),
+      };
+      const outcome = await runCaptureDataCollect({
+        nearUri,
+        farUri,
+        baseParams: params,
+        filenameMeta,
+        at,
+        subjectPoint: source.nearPoint ?? DEFAULT_NEAR,
+        fuseOptions: {
+          manualMask,
+          referenceUriForPsnr: refPsnr,
+          subjectPoint: source.nearPoint ?? DEFAULT_NEAR,
+          orientation: source.nearOrientation,
+          maskPostProcess: maskPostStage,
+        },
+        onProgress: (label) => setCaptureDataCollectProgress(label),
+      });
+      await Clipboard.setStringAsync(outcome.clipboardText);
+      setCaptureDataCollectReport(outcome.clipboardText);
+      setNotice('撮影データ収集: シート2枚保存・クリップボードにコピーしました（設定未変更）');
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : '撮影データ収集に失敗しました');
+    } finally {
+      setCaptureDataCollectRunning(false);
+      setCaptureDataCollectProgress('');
+    }
+  }, [
+    farUri,
+    nearUri,
+    params,
+    refPsnr,
+    source,
+    state.manualMaskUri,
+    state.sessionCaptureSerial,
+    result?.scaleCorrection?.appliedScale,
+    result?.timings.totalMs,
+    maskPostStage,
   ]);
 
   const runSharpFarFuseCompare = useCallback(async () => {
@@ -1918,6 +1999,16 @@ export default function ResultScreen() {
           style={{ marginBottom: 8, backgroundColor: '#2a3a4a' }}
         />
 
+        <Pressable
+          style={styles.diagExperimentHeader}
+          onPress={() => setDiagExperimentExpanded((v) => !v)}
+        >
+          <Text style={styles.diagExperimentHeaderText}>
+            診断(実験) {diagExperimentExpanded ? '▲' : '▼'}
+          </Text>
+        </Pressable>
+        {diagExperimentExpanded ? (
+          <>
         <View style={styles.switchRow}>
           <Text style={styles.switchLabel}>
             被写体局所補正
@@ -2104,7 +2195,7 @@ export default function ResultScreen() {
         !subjectInteriorNearPreview &&
         !thinLineNearPreview ? (
           <Text style={styles.hintProbe}>
-            合成タブ: nearBias のみ 0.10 にしてマスク再生成・再ブレンド（他不変・5枚出力 nearBias010）
+            合成タブ: nearBias のみ 0.10 にしてマスク再生成・再ブレンド（他不変・一括出力 nearBias010）
           </Text>
         ) : null}
 
@@ -2278,14 +2369,16 @@ export default function ResultScreen() {
           label={
             diagFiveBusy
               ? diagFiveProgress
-                ? `診断5枚スクショ ${diagFiveProgress}…`
-                : '診断5枚スクショ準備中…'
-              : '診断5枚スクショ'
+                ? `${DIAG_FULL_SCREENSHOT_LABEL} ${diagFiveProgress}…`
+                : `${DIAG_FULL_SCREENSHOT_LABEL} 準備中…`
+              : DIAG_FULL_SCREENSHOT_LABEL
           }
           onPress={() => void onFiveDiagnosticScreenshots()}
           disabled={!result?.imageUri || diagFiveBusy || diagScreenshotBusy || running}
           style={{ marginBottom: 8, backgroundColor: '#2d4a3a' }}
         />
+          </>
+        ) : null}
 
         <LabeledSlider
           label="閾値"
@@ -2413,9 +2506,10 @@ export default function ResultScreen() {
               running ||
               compareRunning ||
               legacyCompareRunning ||
-              sharpFarFuseCompareRunning ||
-              !nearUri ||
-              !farUri
+            sharpFarFuseCompareRunning ||
+            captureDataCollectRunning ||
+            !nearUri ||
+            !farUri
             }
             style={[styles.compareBtn, { backgroundColor: '#3a4a3a' }]}
           />
@@ -2427,6 +2521,7 @@ export default function ResultScreen() {
               compareRunning ||
               legacyCompareRunning ||
               sharpFarFuseCompareRunning ||
+              captureDataCollectRunning ||
               !nearUri ||
               !farUri
             }
@@ -2441,11 +2536,27 @@ export default function ResultScreen() {
             compareRunning ||
             legacyCompareRunning ||
             sharpFarFuseCompareRunning ||
+            captureDataCollectRunning ||
             saveBusy ||
             !nearUri ||
             !farUri
           }
           style={{ marginTop: 8, backgroundColor: '#3a3a4a' }}
+        />
+        <PrimaryButton
+          label="撮影データ収集"
+          onPress={() => void runCaptureDataCollectJob()}
+          disabled={
+            running ||
+            compareRunning ||
+            legacyCompareRunning ||
+            sharpFarFuseCompareRunning ||
+            captureDataCollectRunning ||
+            saveBusy ||
+            !nearUri ||
+            !farUri
+          }
+          style={{ marginTop: 8, backgroundColor: '#2a4a5a' }}
         />
         {compareRunning && compareProgress ? (
           <Text style={styles.hintProbe}>{compareProgress}</Text>
@@ -2455,6 +2566,14 @@ export default function ResultScreen() {
         ) : null}
         {sharpFarFuseCompareRunning && sharpFarFuseCompareProgress ? (
           <Text style={styles.hintProbe}>{sharpFarFuseCompareProgress}</Text>
+        ) : null}
+        {captureDataCollectRunning && captureDataCollectProgress ? (
+          <Text style={styles.hintProbe}>{captureDataCollectProgress}</Text>
+        ) : null}
+        {captureDataCollectReport ? (
+          <Text selectable style={[styles.hintProbe, { marginTop: 8 }]}>
+            {captureDataCollectReport}
+          </Text>
         ) : null}
         {sharpFarFuseCompareReport ? (
           <Text selectable style={[styles.hintProbe, { marginTop: 8 }]}>
@@ -2561,19 +2680,22 @@ export default function ResultScreen() {
             diagFiveBusy ||
             compareRunning ||
             legacyCompareRunning ||
-            sharpFarFuseCompareRunning)
+            sharpFarFuseCompareRunning ||
+            captureDataCollectRunning)
         }
         message={
-          sharpFarFuseCompareProgress
+          captureDataCollectProgress
+            ? captureDataCollectProgress
+            : sharpFarFuseCompareProgress
             ? sharpFarFuseCompareProgress
             : legacyCompareProgress
             ? legacyCompareProgress
             : compareProgress
               ? compareProgress
               : diagFiveBusy && diagFiveProgress
-                ? `診断5枚スクショ ${diagFiveProgress}`
+                ? `${DIAG_FULL_SCREENSHOT_LABEL} ${diagFiveProgress}`
                 : diagFiveBusy
-                  ? '診断5枚スクショ準備中…'
+                  ? `${DIAG_FULL_SCREENSHOT_LABEL} 準備中…`
                   : diagScreenshotBusy
                     ? '状態つきスクショ保存中…'
                     : diagCopyBusy
@@ -2612,6 +2734,17 @@ const styles = StyleSheet.create({
     marginVertical: 6,
   },
   switchLabel: { color: '#ccc' },
+  diagExperimentHeader: {
+    marginTop: 4,
+    marginBottom: 8,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    backgroundColor: '#252530',
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: '#444',
+  },
+  diagExperimentHeaderText: { color: '#b8c0d8', fontSize: 13, fontWeight: '600' },
   tabRow: { marginBottom: 8, maxHeight: 40 },
   tab: {
     paddingHorizontal: 10,
