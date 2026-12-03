@@ -13,9 +13,14 @@ export type FiveScreenshotShotSpec = {
   viewMode: ResultViewMode;
   noTranslationPreview: boolean;
   subjectLocalAlign: boolean;
+  subjectLocalWide16?: boolean;
   nearFallbackOff?: boolean;
   sharpWindowRadius?: number;
   sharpFarAligned?: boolean;
+  nearMaskExpand?: boolean;
+  subjectInteriorNear?: boolean;
+  thinLineNear?: boolean;
+  nearBias010?: boolean;
   kind: FiveScreenshotShotKind;
 };
 
@@ -51,6 +56,17 @@ export const FIVE_DIAG_SCREENSHOT_SPECS: readonly FiveScreenshotShotSpec[] = [
     kind: 'preview',
   },
   {
+    id: 'synth_subjlocalwide16',
+    label: '合成=被写体補正±16',
+    filenameTag: 'synth_subjlocalwide16',
+    tabLabel: '合成',
+    viewMode: 'result',
+    noTranslationPreview: false,
+    subjectLocalAlign: false,
+    subjectLocalWide16: true,
+    kind: 'preview',
+  },
+  {
     id: 'synth_nofallback',
     label: '合成(NEARフォールバックOFF)',
     filenameTag: 'synth_nofallback',
@@ -73,6 +89,17 @@ export const FIVE_DIAG_SCREENSHOT_SPECS: readonly FiveScreenshotShotSpec[] = [
     kind: 'preview',
   },
   {
+    id: 'synth_nearbias010',
+    label: '合成(nearBias0.10)',
+    filenameTag: 'nearBias010',
+    tabLabel: '合成',
+    viewMode: 'result',
+    noTranslationPreview: false,
+    subjectLocalAlign: false,
+    nearBias010: true,
+    kind: 'preview',
+  },
+  {
     id: 'synth_sharpfaralign',
     label: '合成(鮮鋭度FAR合わせ後)',
     filenameTag: 'synth_sharpfaralign',
@@ -81,6 +108,39 @@ export const FIVE_DIAG_SCREENSHOT_SPECS: readonly FiveScreenshotShotSpec[] = [
     noTranslationPreview: false,
     subjectLocalAlign: false,
     sharpFarAligned: true,
+    kind: 'preview',
+  },
+  {
+    id: 'synth_nearexpand',
+    label: '合成=NEAR拡大',
+    filenameTag: 'synth_nearexpand',
+    tabLabel: '合成',
+    viewMode: 'result',
+    noTranslationPreview: false,
+    subjectLocalAlign: false,
+    nearMaskExpand: true,
+    kind: 'preview',
+  },
+  {
+    id: 'synth_subjinteriornear',
+    label: '合成=被写体内部NEAR',
+    filenameTag: 'synth_subjinteriornear',
+    tabLabel: '合成',
+    viewMode: 'result',
+    noTranslationPreview: false,
+    subjectLocalAlign: false,
+    subjectInteriorNear: true,
+    kind: 'preview',
+  },
+  {
+    id: 'synth_thinline',
+    label: '合成=細線NEAR',
+    filenameTag: 'synth_thinline',
+    tabLabel: '合成',
+    viewMode: 'result',
+    noTranslationPreview: false,
+    subjectLocalAlign: false,
+    thinLineNear: true,
     kind: 'preview',
   },
   {
@@ -174,10 +234,15 @@ export type PlannedFiveScreenshotShot = FiveScreenshotShotSpec & {
 export type FiveScreenshotUiSnapshot = {
   viewMode: ResultViewMode;
   subjectLocalAlign: boolean;
+  subjectLocalWide16Preview: boolean;
   noTranslationPreview: boolean;
   nearFallbackOffPreview: boolean;
   sharpWindowRadiusPreview: number | null;
   sharpFarAlignedPreview: boolean;
+  nearMaskExpandPreview: boolean;
+  subjectInteriorNearPreview: boolean;
+  thinLineNearPreview: boolean;
+  nearBias010Preview: boolean;
 };
 
 export function shouldSkipNoTranslationReblendShot(result: FusionResult | null | undefined): boolean {

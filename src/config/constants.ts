@@ -78,6 +78,9 @@ export function effectiveMaskFillFallback(): number {
 /** threshold の下限（smoothstep の幅が 0 にならないようにする） */
 export const MASK_MIN_THRESHOLD = 0.005;
 
+/** 診断合成プレビュー: nearBias だけ 0.02→0.10（本番既定は DEFAULT_FUSION_PARAMS.nearBias） */
+export const DIAG_NEAR_BIAS_PREVIEW = 0.1;
+
 export const MEDIA_ALBUM_NAME = 'ぬいぐるみ合成';
 
 export const DEFAULT_FUSION_PARAMS: FusionParams = {
@@ -97,6 +100,8 @@ export const DEFAULT_FUSION_PARAMS: FusionParams = {
   scaleAdoptMin: 1.0,
   scaleAdoptMax: 1.08,
   translationMinGain: 0.003,
+  /** FAR 鮮鋭度を合わせ後 FAR から作る（既定 OFF） */
+  sharpFarAfterAlign: false,
   /** 被写体点連結・色差によるマスク上書き（アクスタ等） */
   maskConnectedOverride: false,
   /** 洪水塗り: NEAR 色許容（RGB 距離 0〜1） */

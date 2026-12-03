@@ -1,6 +1,15 @@
 import { Skia, type SkImage } from '@shopify/react-native-skia';
 import { imageShaderForFar } from '@/imaging/downscale';
-import type { FusionResult } from '@/types';
+import type { PostScaleTranslationProbe, ScaleCorrectionReport } from '@/types';
+
+/** ブレンドと同じ FAR 幾何（作業解像度へのスケール換算に出力サイズを使用） */
+export type FarSharpAlignGeometry = {
+  width: number;
+  height: number;
+  alignOffset: { dx: number; dy: number };
+  scaleCorrection?: ScaleCorrectionReport;
+  postScaleTranslation?: PostScaleTranslationProbe | null;
+};
 
 const FAR_ALIGN_FOR_SHARPNESS_SKSL = `
 uniform shader imgFar;
@@ -23,16 +32,14 @@ export function warpFarToNearWorkGrid(
   farWork: SkImage,
   workW: number,
   workH: number,
-  result: FusionResult,
+  geom: FarSharpAlignGeometry,
 ): SkImage {
-  const outW = result.width;
-  const outH = result.height;
-  const sx = workW / outW;
-  const sy = workH / outH;
-  const post = result.postScaleTranslation;
-  const farDx = (result.alignOffset.dx + (post?.applied ? post.appliedDx : 0)) * sx;
-  const farDy = (result.alignOffset.dy + (post?.applied ? post.appliedDy : 0)) * sy;
-  const farScale = result.scaleCorrection?.appliedScale ?? 1;
+  const sx = workW / geom.width;
+  const sy = workH / geom.height;
+  const post = geom.postScaleTranslation;
+  const farDx = (geom.alignOffset.dx + (post?.applied ? post.appliedDx : 0)) * sx;
+  const farDy = (geom.alignOffset.dy + (post?.applied ? post.appliedDy : 0)) * sy;
+  const farScale = geom.scaleCorrection?.appliedScale ?? 1;
   const effect = Skia.RuntimeEffect.Make(FAR_ALIGN_FOR_SHARPNESS_SKSL);
   if (!effect) throw new Error('FAR align for sharpness SkSL failed');
   const centerX = workW / 2;

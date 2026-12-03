@@ -11,11 +11,16 @@ export type DiagnosticScreenshotMeta = {
   maskConnectedOverride: boolean;
   maskSilhouetteEnabled: boolean;
   subjectLocalAlign: boolean;
+  subjectLocalWide16Preview: boolean;
   noTranslationPreview: boolean;
   nearFallbackOffPreview: boolean;
   /** 診断プレビュー時の鮮鋭度窓（本番既定と異なるときのみ） */
   sharpWindowRadiusPreview: number | null;
   sharpFarAlignedPreview: boolean;
+  nearMaskExpandPreview: boolean;
+  subjectInteriorNearPreview: boolean;
+  thinLineNearPreview: boolean;
+  nearBias010Preview: boolean;
   appliedScale: number | null;
   viewScope: '全体' | '表示範囲' | 'マスク矩形' | '点中心';
   fusionTotalMs: number | null;
@@ -132,9 +137,13 @@ export function buildCaptionLines(
       : `scale? ${m.viewScope}`;
   const head =
     `${serial} ${m.tabLabel} | 連結上書き${sw(m.maskConnectedOverride)} シルエット${sw(m.maskSilhouetteEnabled)} ` +
-    `局所補正${sw(m.subjectLocalAlign)} 平行移動なし${sw(m.noTranslationPreview)} NEARfbOFF${sw(m.nearFallbackOffPreview)}` +
+    `局所補正${sw(m.subjectLocalAlign)} 被写体±16${sw(m.subjectLocalWide16Preview)} 平行移動なし${sw(m.noTranslationPreview)} NEARfbOFF${sw(m.nearFallbackOffPreview)}` +
     `${m.sharpWindowRadiusPreview != null ? ` 窓R${m.sharpWindowRadiusPreview}` : ''}` +
-    `${m.sharpFarAlignedPreview ? ' FAR鮮鋭度合わせ後ON' : ''} | ${scalePart}`;
+    `${m.sharpFarAlignedPreview ? ' FAR鮮鋭度合わせ後ON' : ''}` +
+    `${m.nearMaskExpandPreview ? ' NEAR拡大ON' : ''}` +
+    `${m.subjectInteriorNearPreview ? ' 被写体内部NEARON' : ''}` +
+    `${m.thinLineNearPreview ? ' 細線NEARON' : ''}` +
+    `${m.nearBias010Preview ? ' nearBias010' : ''} | ${scalePart}`;
   lines.push(condBreak ? `条件崩れ ${head}` : head);
 
   if (report?.postScaleTranslation) {

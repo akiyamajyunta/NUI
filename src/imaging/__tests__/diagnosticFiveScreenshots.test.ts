@@ -27,16 +27,22 @@ describe('diagnosticFiveScreenshots', () => {
   it('保存順（合成3・NEAR・FAR・マスク・中間強調・被写体拡大3・短縮診断）', () => {
     const plan = planFiveDiagnosticScreenshots(minimalFusion(true));
     expect(plan.map((p) => p.id)).toEqual(FIVE_DIAG_SCREENSHOT_SPECS.map((s) => s.id));
-    expect(plan).toHaveLength(14);
+    expect(plan).toHaveLength(19);
+    expect(plan.some((p) => p.id === 'synth_nearbias010')).toBe(true);
+    expect(plan.find((p) => p.id === 'synth_nearbias010')?.filenameTag).toBe('nearBias010');
     expect(plan.some((p) => p.id === 'synth_sharpfaralign')).toBe(true);
+    expect(plan.some((p) => p.id === 'synth_nearexpand')).toBe(true);
+    expect(plan.some((p) => p.id === 'synth_subjinteriornear')).toBe(true);
+    expect(plan.some((p) => p.id === 'synth_thinline')).toBe(true);
+    expect(plan.some((p) => p.id === 'synth_subjlocalwide16')).toBe(true);
     expect(plan.some((p) => p.id === 'synth_nofallback')).toBe(true);
     expect(plan.some((p) => p.id === 'synth_sharpr3')).toBe(true);
     expect(plan[0].label).toContain('全スイッチOFF');
-    expect(plan[7].viewMode).toBe('far');
-    expect(plan[8].id).toBe('mask');
-    expect(plan[9].id).toBe('mask_mid');
+    expect(plan[12].viewMode).toBe('far');
+    expect(plan[13].id).toBe('mask');
+    expect(plan[14].id).toBe('mask_mid');
     expect(plan.filter((p) => p.kind === 'subject_crop')).toHaveLength(3);
-    expect(plan[13].kind).toBe('short_report');
+    expect(plan[18].kind).toBe('short_report');
   });
 
   it('平行移動未適用なら2枚目を省略', () => {
@@ -51,10 +57,15 @@ describe('diagnosticFiveScreenshots', () => {
     const before: FiveScreenshotUiSnapshot = {
       viewMode: 'mask',
       subjectLocalAlign: true,
+      subjectLocalWide16Preview: false,
       noTranslationPreview: false,
       nearFallbackOffPreview: false,
       sharpWindowRadiusPreview: null,
       sharpFarAlignedPreview: false,
+      nearMaskExpandPreview: false,
+      subjectInteriorNearPreview: false,
+      thinLineNearPreview: false,
+      nearBias010Preview: false,
     };
     const afterRun: FiveScreenshotUiSnapshot = { ...before };
     expect(afterRun).toEqual(before);

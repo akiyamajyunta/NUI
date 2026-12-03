@@ -117,33 +117,63 @@ export function computeMaskSubjectComponentBBox(
   point: NormalizedPoint,
   threshold = SUBJECT_MASK_COMPONENT_THRESHOLD,
 ): SubjectCropRect | null {
+  const comp = floodMaskSubjectComponentBits(width, height, rgba, seedX, seedY, point, threshold);
+  if (!comp) return null;
+  let minX = width;
+  let minY = height;
+  let maxX = 0;
+  let maxY = 0;
+  let any = false;
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      if (!comp[y * width + x]) continue;
+      any = true;
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+    }
+  }
+  if (!any) return null;
+  return {
+    x: minX,
+    y: minY,
+    width: maxX - minX + 1,
+    height: maxY - minY + 1,
+  };
+}
+
+function floodMaskSubjectComponentBits(
+  width: number,
+  height: number,
+  rgba: Uint8Array | Uint8ClampedArray,
+  seedX: number,
+  seedY: number,
+  point: NormalizedPoint,
+  threshold: number,
+): Uint8Array | null {
   const local = subjectLocalPixelBounds(width, height, point);
   if (!inLocalBounds(seedX, seedY, local) || !isSubjectPixel(rgba, width, seedX, seedY, threshold)) {
     return null;
   }
+  const comp = new Uint8Array(width * height);
   const seen = new Uint8Array(width * height);
   const q: number[] = [seedY * width + seedX];
   seen[q[0]!] = 1;
-  let minX = seedX;
-  let minY = seedY;
-  let maxX = seedX;
-  let maxY = seedY;
+  comp[q[0]!] = 1;
   let head = 0;
   while (head < q.length) {
     const idx = q[head]!;
     head += 1;
     const x = idx % width;
     const y = (idx - x) / width;
-    if (x < minX) minX = x;
-    if (y < minY) minY = y;
-    if (x > maxX) maxX = x;
-    if (y > maxY) maxY = y;
     const tryPush = (nx: number, ny: number) => {
       if (!inLocalBounds(nx, ny, local)) return;
       const ni = ny * width + nx;
       if (seen[ni]) return;
       if (!isSubjectPixel(rgba, width, nx, ny, threshold)) return;
       seen[ni] = 1;
+      comp[ni] = 1;
       q.push(ni);
     };
     tryPush(x - 1, y);
@@ -151,12 +181,20 @@ export function computeMaskSubjectComponentBBox(
     tryPush(x, y - 1);
     tryPush(x, y + 1);
   }
-  return {
-    x: minX,
-    y: minY,
-    width: maxX - minX + 1,
-    height: maxY - minY + 1,
-  };
+  return comp;
+}
+
+/** 被写体点を含む R≥しきい値連結成分（1bit/pixel・診断専用） */
+export function buildMaskSubjectComponentBits(
+  width: number,
+  height: number,
+  rgba: Uint8Array | Uint8ClampedArray,
+  point: NormalizedPoint,
+  threshold = SUBJECT_MASK_COMPONENT_THRESHOLD,
+): Uint8Array | null {
+  const seed = findNearestSubjectSeedPixel(width, height, rgba, point, threshold);
+  if (!seed) return null;
+  return floodMaskSubjectComponentBits(width, height, rgba, seed.x, seed.y, point, threshold);
 }
 
 export function computeSubjectCropRectFromMaskAtPoint(

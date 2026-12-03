@@ -578,6 +578,8 @@ export function formatDiagnosticReportShort(data: DiagnosticReportData): string 
     lines.push('平行移動 —（未取得）');
   }
 
+  lines.push(`FAR鮮鋭度合わせ後 ${data.fusionParams.sharpFarAfterAlign ? 'ON' : 'OFF'}`);
+
   if (data.localPointAlign) {
     lines.push(formatLocalPointAlignShortLine(data.localPointAlign));
   } else {

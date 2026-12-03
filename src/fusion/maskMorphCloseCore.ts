@@ -33,6 +33,17 @@ function morphOp(
   return out;
 }
 
+/** グレースケールマスクの max 膨張（診断用 NEAR 外へ拡大など） */
+export function dilateMaskRgba(
+  rgba: Uint8Array,
+  w: number,
+  h: number,
+  stride = 4,
+  radius: number,
+): Uint8Array {
+  return morphOp(rgba, w, h, stride, radius, (vals) => Math.max(...vals));
+}
+
 export function morphCloseMaskRgba(
   rgba: Uint8Array,
   w: number,
@@ -40,6 +51,6 @@ export function morphCloseMaskRgba(
   stride = 4,
   radius = MASK_MORPH_CLOSE_RADIUS,
 ): Uint8Array {
-  const dilated = morphOp(rgba, w, h, stride, radius, (vals) => Math.max(...vals));
+  const dilated = dilateMaskRgba(rgba, w, h, stride, radius);
   return morphOp(dilated, w, h, stride, radius, (vals) => Math.min(...vals));
 }

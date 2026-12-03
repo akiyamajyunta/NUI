@@ -1,4 +1,5 @@
 import { router, Stack, useFocusEffect, useIsFocused } from 'expo-router';
+import * as Clipboard from 'expo-clipboard';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { buildAlignEdgeOverlayUri } from '@/perf/alignEdgeOverlay';
 import { scaledFarPreviewUri } from '@/imaging/scaledFarPreview';
@@ -23,7 +24,7 @@ import {
   captureTimeFromNearUri,
   encodeDiagnosticScreenshot,
 } from '@/imaging/diagnosticScreenshot';
-import { formatCaptureTimeHms } from '@/imaging/diagnosticScreenshotCore';
+import { formatCaptureTimeHms, type DiagnosticScreenshotMeta } from '@/imaging/diagnosticScreenshotCore';
 import {
   DIAG_FIVE_SHOT_SKIP_NOTRANS_REASON,
   planFiveDiagnosticScreenshots,
@@ -47,6 +48,7 @@ import { MaskOverrideCompareGrid } from '@/ui/MaskOverrideCompareGrid';
 import { MaskLegacyCompareGrid } from '@/ui/MaskLegacyCompareGrid';
 import { runMaskOverrideCompare } from '@/fusion/runMaskOverrideCompare';
 import { runMaskLegacyCompare } from '@/fusion/runMaskLegacyCompare';
+import { runSharpFarAlignFuseCompare } from '@/fusion/runSharpFarAlignFuseCompare';
 import { ProgressOverlay } from '@/ui/ProgressOverlay';
 import { ManualMaskEditor } from '@/ui/ManualMaskEditor';
 import { ResultDiagnosticsPanel } from '@/ui/ResultDiagnosticsPanel';
@@ -70,6 +72,11 @@ import {
   DIAG_MASK_SHARP_WINDOW_RADIUS,
   reblendPreviewWithoutNearFallback,
   reblendPreviewWithoutTranslation,
+  reblendPreviewWithNearMaskExpand,
+  reblendPreviewWithSubjectInteriorNear,
+  reblendPreviewWithSubjectLocalWide16,
+  reblendPreviewWithNearBias010,
+  reblendPreviewWithThinLineNear,
   reblendPreviewWithSharpFarAligned,
   reblendPreviewWithSharpWindowRadius,
   reblendPreviewWithSubjectLocal,
@@ -78,7 +85,10 @@ import { scaleSubjectLocalResidualToOutput } from '@/fusion/subjectLocalAlign';
 import { measureSubjectLocalResidualOnly } from '@/perf/localPointAlignDiagnostic';
 import type { CollectDiagnosticOpts } from '@/perf/collectDiagnosticReport';
 import { logError } from '@/util/log';
-import type { PassthroughSharpnessReport } from '@/perf/diagnosticReport';
+import {
+  formatDiagnosticReportShort,
+  type PassthroughSharpnessReport,
+} from '@/perf/diagnosticReport';
 import { S } from '@/ui/strings';
 import type { NormalizedPoint, ResultViewMode } from '@/types';
 
@@ -149,12 +159,18 @@ export default function ResultScreen() {
   >(null);
   const [legacyCompareRunning, setLegacyCompareRunning] = useState(false);
   const [legacyCompareProgress, setLegacyCompareProgress] = useState('');
+  const [sharpFarFuseCompareRunning, setSharpFarFuseCompareRunning] = useState(false);
+  const [sharpFarFuseCompareProgress, setSharpFarFuseCompareProgress] = useState('');
+  const [sharpFarFuseCompareReport, setSharpFarFuseCompareReport] = useState<string | null>(null);
   const [subjectLocalAlign, setSubjectLocalAlign] = useState(false);
   const [subjectLocalUri, setSubjectLocalUri] = useState<string | null>(null);
   const [subjectLocalResidualPx, setSubjectLocalResidualPx] = useState<{ dx: number; dy: number } | null>(
     null,
   );
   const [subjectLocalBusy, setSubjectLocalBusy] = useState(false);
+  const [subjectLocalWide16Preview, setSubjectLocalWide16Preview] = useState(false);
+  const [subjectLocalWide16Uri, setSubjectLocalWide16Uri] = useState<string | null>(null);
+  const [subjectLocalWide16Busy, setSubjectLocalWide16Busy] = useState(false);
   const [noTranslationPreview, setNoTranslationPreview] = useState(false);
   const [noTranslationUri, setNoTranslationUri] = useState<string | null>(null);
   const [noTranslationBusy, setNoTranslationBusy] = useState(false);
@@ -167,6 +183,18 @@ export default function ResultScreen() {
   const [sharpFarAlignedPreview, setSharpFarAlignedPreview] = useState(false);
   const [sharpFarAlignedUri, setSharpFarAlignedUri] = useState<string | null>(null);
   const [sharpFarAlignedBusy, setSharpFarAlignedBusy] = useState(false);
+  const [nearMaskExpandPreview, setNearMaskExpandPreview] = useState(false);
+  const [nearMaskExpandUri, setNearMaskExpandUri] = useState<string | null>(null);
+  const [nearMaskExpandBusy, setNearMaskExpandBusy] = useState(false);
+  const [subjectInteriorNearPreview, setSubjectInteriorNearPreview] = useState(false);
+  const [subjectInteriorNearUri, setSubjectInteriorNearUri] = useState<string | null>(null);
+  const [subjectInteriorNearBusy, setSubjectInteriorNearBusy] = useState(false);
+  const [thinLineNearPreview, setThinLineNearPreview] = useState(false);
+  const [thinLineNearUri, setThinLineNearUri] = useState<string | null>(null);
+  const [thinLineNearBusy, setThinLineNearBusy] = useState(false);
+  const [nearBias010Preview, setNearBias010Preview] = useState(false);
+  const [nearBias010Uri, setNearBias010Uri] = useState<string | null>(null);
+  const [nearBias010Busy, setNearBias010Busy] = useState(false);
   const [diagScreenshotBusy, setDiagScreenshotBusy] = useState(false);
   const [diagFiveBusy, setDiagFiveBusy] = useState(false);
   const [diagFiveProgress, setDiagFiveProgress] = useState('');
@@ -213,11 +241,27 @@ export default function ResultScreen() {
     setSharpWindowUri(null);
     setSharpFarAlignedPreview(false);
     setSharpFarAlignedUri(null);
+    setNearMaskExpandPreview(false);
+    setNearMaskExpandUri(null);
+    setSubjectInteriorNearPreview(false);
+    setSubjectInteriorNearUri(null);
+    setThinLineNearPreview(false);
+    setThinLineNearUri(null);
+    setSubjectLocalWide16Preview(false);
+    setSubjectLocalWide16Uri(null);
   }, [result?.imageUri]);
 
   /** スイッチ ON 時のみ被写体±8を計測して再ブレンド（合成直後は走らせない） */
   useEffect(() => {
-    if (!subjectLocalAlign || !focused || !nearUri || !farUri || !result || !source) {
+    if (
+      !subjectLocalAlign ||
+      subjectLocalWide16Preview ||
+      !focused ||
+      !nearUri ||
+      !farUri ||
+      !result ||
+      !source
+    ) {
       if (!subjectLocalAlign) setSubjectLocalUri(null);
       return undefined;
     }
@@ -268,6 +312,7 @@ export default function ResultScreen() {
     };
   }, [
     subjectLocalAlign,
+    subjectLocalWide16Preview,
     focused,
     nearUri,
     farUri,
@@ -278,11 +323,62 @@ export default function ResultScreen() {
   ]);
 
   useEffect(() => {
+    if (
+      !subjectLocalWide16Preview ||
+      subjectLocalAlign ||
+      !focused ||
+      !nearUri ||
+      !farUri ||
+      !result ||
+      !source
+    ) {
+      if (!subjectLocalWide16Preview) setSubjectLocalWide16Uri(null);
+      return undefined;
+    }
+    let alive = true;
+    setSubjectLocalWide16Busy(true);
+    void (async () => {
+      try {
+        const uri = await reblendPreviewWithSubjectLocalWide16(
+          nearUri,
+          farUri,
+          result,
+          params,
+          source.nearPoint ?? DEFAULT_NEAR,
+          noTranslationPreview,
+        );
+        if (alive) setSubjectLocalWide16Uri(uri);
+      } catch (e) {
+        if (alive) {
+          setSubjectLocalWide16Preview(false);
+          setNotice(e instanceof Error ? e.message : '被写体補正±16プレビューに失敗しました');
+        }
+      } finally {
+        if (alive) setSubjectLocalWide16Busy(false);
+      }
+    })();
+    return () => {
+      alive = false;
+      setSubjectLocalWide16Busy(false);
+    };
+  }, [
+    subjectLocalWide16Preview,
+    subjectLocalAlign,
+    focused,
+    nearUri,
+    farUri,
+    result,
+    source,
+    params,
+    noTranslationPreview,
+  ]);
+
+  useEffect(() => {
     if (!noTranslationPreview || !focused || !result) {
       if (!noTranslationPreview) setNoTranslationUri(null);
       return undefined;
     }
-    if (subjectLocalAlign) {
+    if (subjectLocalAlign || subjectLocalWide16Preview) {
       return undefined;
     }
     let alive = true;
@@ -311,7 +407,17 @@ export default function ResultScreen() {
       if (!nearFallbackOffPreview) setNearFallbackOffUri(null);
       return undefined;
     }
-    if (subjectLocalAlign || noTranslationPreview || sharpWindowPreview || sharpFarAlignedPreview) {
+    if (
+      subjectLocalAlign ||
+      subjectLocalWide16Preview ||
+      noTranslationPreview ||
+      sharpWindowPreview ||
+      sharpFarAlignedPreview ||
+      nearMaskExpandPreview ||
+      subjectInteriorNearPreview ||
+      thinLineNearPreview ||
+      nearBias010Preview
+    ) {
       return undefined;
     }
     let alive = true;
@@ -341,7 +447,11 @@ export default function ResultScreen() {
     nearFallbackOffPreview,
     sharpWindowPreview,
     sharpFarAlignedPreview,
+    nearMaskExpandPreview,
+    subjectInteriorNearPreview,
+    thinLineNearPreview,
     subjectLocalAlign,
+    subjectLocalWide16Preview,
     noTranslationPreview,
     focused,
     result,
@@ -354,7 +464,17 @@ export default function ResultScreen() {
       if (!sharpWindowPreview) setSharpWindowUri(null);
       return undefined;
     }
-    if (subjectLocalAlign || noTranslationPreview || nearFallbackOffPreview || sharpFarAlignedPreview) {
+    if (
+      subjectLocalAlign ||
+      subjectLocalWide16Preview ||
+      noTranslationPreview ||
+      nearFallbackOffPreview ||
+      sharpFarAlignedPreview ||
+      nearMaskExpandPreview ||
+      subjectInteriorNearPreview ||
+      thinLineNearPreview ||
+      nearBias010Preview
+    ) {
       return undefined;
     }
     let alive = true;
@@ -387,6 +507,69 @@ export default function ResultScreen() {
     noTranslationPreview,
     nearFallbackOffPreview,
     sharpFarAlignedPreview,
+    nearMaskExpandPreview,
+    subjectInteriorNearPreview,
+    thinLineNearPreview,
+    nearBias010Preview,
+    focused,
+    result,
+    source,
+    params,
+  ]);
+
+  useEffect(() => {
+    if (!nearBias010Preview || !focused || !result || !source) {
+      if (!nearBias010Preview) setNearBias010Uri(null);
+      return undefined;
+    }
+    if (
+      subjectLocalAlign ||
+      subjectLocalWide16Preview ||
+      noTranslationPreview ||
+      nearFallbackOffPreview ||
+      sharpWindowPreview ||
+      sharpFarAlignedPreview ||
+      nearMaskExpandPreview ||
+      subjectInteriorNearPreview ||
+      thinLineNearPreview ||
+      nearBias010Preview
+    ) {
+      return undefined;
+    }
+    let alive = true;
+    setNearBias010Busy(true);
+    void (async () => {
+      try {
+        const uri = await reblendPreviewWithNearBias010(
+          result,
+          params,
+          source.nearPoint ?? DEFAULT_NEAR,
+        );
+        if (alive) setNearBias010Uri(uri);
+      } catch (e) {
+        if (alive) {
+          setNearBias010Preview(false);
+          setNotice(e instanceof Error ? e.message : 'nearBias0.10プレビューに失敗しました');
+        }
+      } finally {
+        if (alive) setNearBias010Busy(false);
+      }
+    })();
+    return () => {
+      alive = false;
+      setNearBias010Busy(false);
+    };
+  }, [
+    nearBias010Preview,
+    subjectLocalAlign,
+    subjectLocalWide16Preview,
+    noTranslationPreview,
+    nearFallbackOffPreview,
+    sharpWindowPreview,
+    sharpFarAlignedPreview,
+    nearMaskExpandPreview,
+    subjectInteriorNearPreview,
+    thinLineNearPreview,
     focused,
     result,
     source,
@@ -398,7 +581,17 @@ export default function ResultScreen() {
       if (!sharpFarAlignedPreview) setSharpFarAlignedUri(null);
       return undefined;
     }
-    if (subjectLocalAlign || noTranslationPreview || nearFallbackOffPreview || sharpWindowPreview) {
+    if (
+      subjectLocalAlign ||
+      subjectLocalWide16Preview ||
+      noTranslationPreview ||
+      nearFallbackOffPreview ||
+      sharpWindowPreview ||
+      nearMaskExpandPreview ||
+      subjectInteriorNearPreview ||
+      thinLineNearPreview ||
+      nearBias010Preview
+    ) {
       return undefined;
     }
     let alive = true;
@@ -430,6 +623,177 @@ export default function ResultScreen() {
     noTranslationPreview,
     nearFallbackOffPreview,
     sharpWindowPreview,
+    nearMaskExpandPreview,
+    subjectInteriorNearPreview,
+    thinLineNearPreview,
+    focused,
+    result,
+    source,
+    params,
+  ]);
+
+  useEffect(() => {
+    if (!nearMaskExpandPreview || !focused || !result || !source) {
+      if (!nearMaskExpandPreview) setNearMaskExpandUri(null);
+      return undefined;
+    }
+    if (
+      subjectLocalAlign ||
+      subjectLocalWide16Preview ||
+      noTranslationPreview ||
+      nearFallbackOffPreview ||
+      sharpWindowPreview ||
+      sharpFarAlignedPreview ||
+      subjectInteriorNearPreview ||
+      thinLineNearPreview ||
+      nearBias010Preview
+    ) {
+      return undefined;
+    }
+    let alive = true;
+    setNearMaskExpandBusy(true);
+    void (async () => {
+      try {
+        const uri = await reblendPreviewWithNearMaskExpand(
+          result,
+          params,
+          source.nearPoint ?? DEFAULT_NEAR,
+        );
+        if (alive) setNearMaskExpandUri(uri);
+      } catch (e) {
+        if (alive) {
+          setNearMaskExpandPreview(false);
+          setNotice(e instanceof Error ? e.message : 'NEAR拡大プレビューに失敗しました');
+        }
+      } finally {
+        if (alive) setNearMaskExpandBusy(false);
+      }
+    })();
+    return () => {
+      alive = false;
+      setNearMaskExpandBusy(false);
+    };
+  }, [
+    nearMaskExpandPreview,
+    subjectLocalAlign,
+    noTranslationPreview,
+    nearFallbackOffPreview,
+    sharpWindowPreview,
+    sharpFarAlignedPreview,
+    subjectInteriorNearPreview,
+    thinLineNearPreview,
+    focused,
+    result,
+    source,
+    params,
+  ]);
+
+  useEffect(() => {
+    if (!subjectInteriorNearPreview || !focused || !result || !source) {
+      if (!subjectInteriorNearPreview) setSubjectInteriorNearUri(null);
+      return undefined;
+    }
+    if (
+      subjectLocalAlign ||
+      subjectLocalWide16Preview ||
+      noTranslationPreview ||
+      nearFallbackOffPreview ||
+      sharpWindowPreview ||
+      sharpFarAlignedPreview ||
+      nearMaskExpandPreview ||
+      thinLineNearPreview ||
+      nearBias010Preview
+    ) {
+      return undefined;
+    }
+    let alive = true;
+    setSubjectInteriorNearBusy(true);
+    void (async () => {
+      try {
+        const uri = await reblendPreviewWithSubjectInteriorNear(
+          result,
+          params,
+          source.nearPoint ?? DEFAULT_NEAR,
+        );
+        if (alive) setSubjectInteriorNearUri(uri);
+      } catch (e) {
+        if (alive) {
+          setSubjectInteriorNearPreview(false);
+          setNotice(e instanceof Error ? e.message : '被写体内部NEARプレビューに失敗しました');
+        }
+      } finally {
+        if (alive) setSubjectInteriorNearBusy(false);
+      }
+    })();
+    return () => {
+      alive = false;
+      setSubjectInteriorNearBusy(false);
+    };
+  }, [
+    subjectInteriorNearPreview,
+    subjectLocalAlign,
+    noTranslationPreview,
+    nearFallbackOffPreview,
+    sharpWindowPreview,
+    sharpFarAlignedPreview,
+    nearMaskExpandPreview,
+    thinLineNearPreview,
+    focused,
+    result,
+    source,
+    params,
+  ]);
+
+  useEffect(() => {
+    if (!thinLineNearPreview || !focused || !result || !source) {
+      if (!thinLineNearPreview) setThinLineNearUri(null);
+      return undefined;
+    }
+    if (
+      subjectLocalAlign ||
+      subjectLocalWide16Preview ||
+      noTranslationPreview ||
+      nearFallbackOffPreview ||
+      sharpWindowPreview ||
+      sharpFarAlignedPreview ||
+      nearMaskExpandPreview ||
+      subjectInteriorNearPreview ||
+      nearBias010Preview
+    ) {
+      return undefined;
+    }
+    let alive = true;
+    setThinLineNearBusy(true);
+    void (async () => {
+      try {
+        const uri = await reblendPreviewWithThinLineNear(
+          result,
+          params,
+          source.nearPoint ?? DEFAULT_NEAR,
+        );
+        if (alive) setThinLineNearUri(uri);
+      } catch (e) {
+        if (alive) {
+          setThinLineNearPreview(false);
+          setNotice(e instanceof Error ? e.message : '細線NEAR化プレビューに失敗しました');
+        }
+      } finally {
+        if (alive) setThinLineNearBusy(false);
+      }
+    })();
+    return () => {
+      alive = false;
+      setThinLineNearBusy(false);
+    };
+  }, [
+    thinLineNearPreview,
+    subjectLocalAlign,
+    noTranslationPreview,
+    nearFallbackOffPreview,
+    sharpWindowPreview,
+    sharpFarAlignedPreview,
+    nearMaskExpandPreview,
+    subjectInteriorNearPreview,
     focused,
     result,
     source,
@@ -838,10 +1202,15 @@ export default function ResultScreen() {
     switch (viewMode) {
       case 'result':
         if (subjectLocalAlign && subjectLocalUri) return subjectLocalUri;
+        if (subjectLocalWide16Preview && subjectLocalWide16Uri) return subjectLocalWide16Uri;
         if (noTranslationPreview && noTranslationUri) return noTranslationUri;
         if (nearFallbackOffPreview && nearFallbackOffUri) return nearFallbackOffUri;
         if (sharpWindowPreview && sharpWindowUri) return sharpWindowUri;
         if (sharpFarAlignedPreview && sharpFarAlignedUri) return sharpFarAlignedUri;
+        if (nearMaskExpandPreview && nearMaskExpandUri) return nearMaskExpandUri;
+        if (subjectInteriorNearPreview && subjectInteriorNearUri) return subjectInteriorNearUri;
+        if (nearBias010Preview && nearBias010Uri) return nearBias010Uri;
+        if (thinLineNearPreview && thinLineNearUri) return thinLineNearUri;
         return result.imageUri;
       case 'mask':
         return result.debug?.maskUri ?? null;
@@ -889,8 +1258,18 @@ export default function ResultScreen() {
     sharpWindowUri,
     sharpFarAlignedPreview,
     sharpFarAlignedUri,
+    nearMaskExpandPreview,
+    nearMaskExpandUri,
+    subjectInteriorNearPreview,
+    subjectInteriorNearUri,
+    nearBias010Preview,
+    nearBias010Uri,
+    thinLineNearPreview,
+    thinLineNearUri,
     subjectLocalAlign,
     subjectLocalUri,
+    subjectLocalWide16Preview,
+    subjectLocalWide16Uri,
     viewMode,
   ]);
 
@@ -929,10 +1308,15 @@ export default function ResultScreen() {
           maskConnectedOverride: params.maskConnectedOverride,
           maskSilhouetteEnabled: params.maskSilhouetteEnabled,
           subjectLocalAlign,
+          subjectLocalWide16Preview,
           noTranslationPreview,
           nearFallbackOffPreview,
           sharpWindowRadiusPreview: sharpWindowPreview ? DIAG_MASK_SHARP_WINDOW_RADIUS : null,
           sharpFarAlignedPreview,
+          nearMaskExpandPreview,
+          subjectInteriorNearPreview,
+          thinLineNearPreview,
+          nearBias010Preview,
           appliedScale: result?.scaleCorrection?.appliedScale ?? null,
           viewScope: '全体',
           fusionTotalMs: result?.timings.totalMs ?? null,
@@ -960,12 +1344,17 @@ export default function ResultScreen() {
     nearFallbackOffPreview,
     sharpWindowPreview,
     sharpFarAlignedPreview,
+    nearMaskExpandPreview,
+    subjectInteriorNearPreview,
+    thinLineNearPreview,
     params.maskConnectedOverride,
     params.maskSilhouetteEnabled,
     previewUri,
     result,
     state.sessionCaptureSerial,
     subjectLocalAlign,
+    subjectLocalWide16Preview,
+    subjectLocalWide16Uri,
     tabLabelForView,
     viewMode,
   ]);
@@ -978,10 +1367,15 @@ export default function ResultScreen() {
     const uiSaved: FiveScreenshotUiSnapshot = {
       viewMode,
       subjectLocalAlign,
+      subjectLocalWide16Preview,
       noTranslationPreview,
       nearFallbackOffPreview,
       sharpWindowRadiusPreview: sharpWindowPreview ? DIAG_MASK_SHARP_WINDOW_RADIUS : null,
       sharpFarAlignedPreview,
+      nearMaskExpandPreview,
+      subjectInteriorNearPreview,
+      thinLineNearPreview,
+      nearBias010Preview,
     };
     const plan = planFiveDiagnosticScreenshots(result);
     const activeTotal = plan.filter((p) => !p.skip).length;
@@ -1015,6 +1409,11 @@ export default function ResultScreen() {
         nearFallbackOffPreview: false,
         sharpWindowRadiusPreview: null,
         sharpFarAlignedPreview: false,
+        nearMaskExpandPreview: false,
+        subjectInteriorNearPreview: false,
+        thinLineNearPreview: false,
+        nearBias010Preview: false,
+        subjectLocalWide16Preview: false,
         appliedScale: result.scaleCorrection?.appliedScale ?? null,
         viewScope: '全体' as const,
         fusionTotalMs: result.timings.totalMs ?? null,
@@ -1037,10 +1436,15 @@ export default function ResultScreen() {
                 tabLabel: shot.tabLabel,
                 viewMode: shot.viewMode,
                 subjectLocalAlign: false,
+                subjectLocalWide16Preview: false,
                 noTranslationPreview: false,
                 nearFallbackOffPreview: false,
                 sharpWindowRadiusPreview: null,
                 sharpFarAlignedPreview: false,
+                nearMaskExpandPreview: false,
+                subjectInteriorNearPreview: false,
+                thinLineNearPreview: false,
+                nearBias010Preview: false,
               },
               at,
             );
@@ -1063,10 +1467,15 @@ export default function ResultScreen() {
               tabLabel: shot.tabLabel,
               viewMode: shot.viewMode,
               subjectLocalAlign: shot.subjectLocalAlign,
+              subjectLocalWide16Preview: shot.subjectLocalWide16 ?? false,
               noTranslationPreview: shot.noTranslationPreview,
               nearFallbackOffPreview: shot.nearFallbackOff ?? false,
               sharpWindowRadiusPreview: shot.sharpWindowRadius ?? null,
               sharpFarAlignedPreview: shot.sharpFarAligned ?? false,
+              nearMaskExpandPreview: shot.nearMaskExpand ?? false,
+              subjectInteriorNearPreview: shot.subjectInteriorNear ?? false,
+              thinLineNearPreview: shot.thinLineNear ?? false,
+              nearBias010Preview: shot.nearBias010 ?? false,
               viewScope:
                 shot.kind === 'subject_crop'
                   ? (resolveCtx.subjectCropFromMask?.mode ?? '点中心')
@@ -1092,10 +1501,15 @@ export default function ResultScreen() {
     } finally {
       setViewMode(uiSaved.viewMode);
       setSubjectLocalAlign(uiSaved.subjectLocalAlign);
+      setSubjectLocalWide16Preview(uiSaved.subjectLocalWide16Preview);
       setNoTranslationPreview(uiSaved.noTranslationPreview);
       setNearFallbackOffPreview(uiSaved.nearFallbackOffPreview);
       setSharpWindowPreview(uiSaved.sharpWindowRadiusPreview === DIAG_MASK_SHARP_WINDOW_RADIUS);
       setSharpFarAlignedPreview(uiSaved.sharpFarAlignedPreview);
+      setNearMaskExpandPreview(uiSaved.nearMaskExpandPreview);
+      setSubjectInteriorNearPreview(uiSaved.subjectInteriorNearPreview);
+      setThinLineNearPreview(uiSaved.thinLineNearPreview);
+      setNearBias010Preview(uiSaved.nearBias010Preview);
       setDiagFiveBusy(false);
       setDiagFiveProgress('');
     }
@@ -1115,6 +1529,10 @@ export default function ResultScreen() {
     nearFallbackOffPreview,
     sharpWindowPreview,
     sharpFarAlignedPreview,
+    nearMaskExpandPreview,
+    subjectInteriorNearPreview,
+    thinLineNearPreview,
+    nearBias010Preview,
     viewMode,
   ]);
 
@@ -1210,6 +1628,92 @@ export default function ResultScreen() {
     source,
     state.captureSettings.preloadNearBeforeFusion,
     state.manualMaskUri,
+  ]);
+
+  const runSharpFarFuseCompare = useCallback(async () => {
+    if (!nearUri || !farUri || !source) return;
+    setSharpFarFuseCompareRunning(true);
+    setSharpFarFuseCompareProgress('FAR鮮鋭度 本番比較 準備中…');
+    setSharpFarFuseCompareReport(null);
+    try {
+      let manualMask;
+      if (state.manualMaskUri) {
+        manualMask = (await loadImage(state.manualMaskUri)).image;
+      }
+      const at = new Date();
+      const captureHms = (await captureTimeFromNearUri(nearUri)) ?? formatCaptureTimeHms(at);
+      const filenameMeta: DiagnosticScreenshotMeta = {
+        appVersion: APP_DISPLAY_VERSION,
+        captureSerial: state.sessionCaptureSerial,
+        tabLabel: '比較',
+        viewMode: 'result',
+        maskConnectedOverride: params.maskConnectedOverride,
+        maskSilhouetteEnabled: params.maskSilhouetteEnabled,
+        subjectLocalAlign: false,
+        subjectLocalWide16Preview: false,
+        noTranslationPreview: false,
+        nearFallbackOffPreview: false,
+        sharpWindowRadiusPreview: null,
+        sharpFarAlignedPreview: false,
+        nearMaskExpandPreview: false,
+        subjectInteriorNearPreview: false,
+        thinLineNearPreview: false,
+        nearBias010Preview: false,
+        appliedScale: result?.scaleCorrection?.appliedScale ?? null,
+        viewScope: '全体',
+        fusionTotalMs: result?.timings.totalMs ?? null,
+        captureTimeHms: captureHms,
+        switchedAtHms: formatCaptureTimeHms(at),
+      };
+      const diagOpts = buildDiagnosticOpts();
+      let shortDiagnostic = '=== 診断（短縮） ===\n（診断データ未取得）';
+      if (diagOpts) {
+        const data = await collectDiagnosticReportData({
+          ...diagOpts,
+          includePassthrough: false,
+        });
+        shortDiagnostic = formatDiagnosticReportShort(data);
+      }
+      const outcome = await runSharpFarAlignFuseCompare({
+        nearUri,
+        farUri,
+        baseParams: params,
+        filenameMeta,
+        at,
+        subjectPoint: source.nearPoint ?? DEFAULT_NEAR,
+        shortDiagnosticText: shortDiagnostic,
+        fuseOptions: {
+          manualMask,
+          referenceUriForPsnr: refPsnr,
+          subjectPoint: source.nearPoint ?? DEFAULT_NEAR,
+          orientation: source.nearOrientation,
+          maskPostProcess: maskPostStage,
+        },
+        onProgress: (label) => setSharpFarFuseCompareProgress(label),
+      });
+      await Clipboard.setStringAsync(outcome.clipboardText);
+      setSharpFarFuseCompareReport(outcome.clipboardText);
+      setNotice(
+        'シート2枚を保存し、短縮診断＋比較結果をクリップボードにコピーしました（設定トグル未変更）',
+      );
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : 'FAR鮮鋭度比較に失敗しました');
+    } finally {
+      setSharpFarFuseCompareRunning(false);
+      setSharpFarFuseCompareProgress('');
+    }
+  }, [
+    farUri,
+    nearUri,
+    params,
+    refPsnr,
+    source,
+    state.manualMaskUri,
+    state.sessionCaptureSerial,
+    result?.scaleCorrection?.appliedScale,
+    result?.timings.totalMs,
+    maskPostStage,
+    buildDiagnosticOpts,
   ]);
 
   const onSave = async () => {
@@ -1426,12 +1930,56 @@ export default function ResultScreen() {
           <Switch
             value={subjectLocalAlign}
             onValueChange={setSubjectLocalAlign}
-            disabled={!result || subjectLocalBusy || running}
+            disabled={
+              !result ||
+              subjectLocalBusy ||
+              running ||
+              subjectLocalWide16Preview ||
+              nearFallbackOffPreview ||
+              sharpWindowPreview ||
+              sharpFarAlignedPreview ||
+              nearMaskExpandPreview ||
+              subjectInteriorNearPreview ||
+              thinLineNearPreview ||
+              nearBias010Preview
+            }
           />
         </View>
         {subjectLocalAlign ? (
           <Text style={styles.hintProbe}>
             合成タブで表示のみ変更（マスク0.5〜0.85でFARに局所ズレ160の被写体残差を追加）
+          </Text>
+        ) : null}
+
+        <View style={styles.switchRow}>
+          <Text style={styles.switchLabel}>
+            FAR被写体補正を±16まで
+            {subjectLocalWide16Busy ? '（再ブレンド中…）' : '（±8張り付き時は広±16・診断）'}
+          </Text>
+          <Switch
+            value={subjectLocalWide16Preview}
+            onValueChange={setSubjectLocalWide16Preview}
+            disabled={
+              !result ||
+              !nearUri ||
+              !farUri ||
+              subjectLocalWide16Busy ||
+              running ||
+              subjectLocalAlign ||
+              subjectLocalBusy ||
+              nearFallbackOffPreview ||
+              sharpWindowPreview ||
+              sharpFarAlignedPreview ||
+              nearMaskExpandPreview ||
+              subjectInteriorNearPreview ||
+              thinLineNearPreview ||
+              nearBias010Preview
+            }
+          />
+        </View>
+        {subjectLocalWide16Preview && !subjectLocalAlign ? (
+          <Text style={styles.hintProbe}>
+            合成タブ: 被写体±8が端張り付きなら広±16残差で mask0.5〜0.85 にFAR平行移動して再ブレンド
           </Text>
         ) : null}
 
@@ -1447,10 +1995,12 @@ export default function ResultScreen() {
           <Switch
             value={noTranslationPreview}
             onValueChange={setNoTranslationPreview}
-            disabled={!result || noTranslationBusy || running || subjectLocalBusy}
+            disabled={
+              !result || noTranslationBusy || running || subjectLocalBusy || subjectLocalWide16Busy
+            }
           />
         </View>
-        {noTranslationPreview && !subjectLocalAlign ? (
+        {noTranslationPreview && !subjectLocalAlign && !subjectLocalWide16Preview ? (
           <Text style={styles.hintProbe}>
             合成タブ: 拡大率のみで再ブレンド（postScaleTranslation 未適用・診断プレビュー）
           </Text>
@@ -1472,9 +2022,14 @@ export default function ResultScreen() {
               running ||
               subjectLocalBusy ||
               subjectLocalAlign ||
+              subjectLocalWide16Preview ||
               noTranslationPreview ||
               sharpWindowPreview ||
-              sharpFarAlignedPreview
+              sharpFarAlignedPreview ||
+              nearMaskExpandPreview ||
+              subjectInteriorNearPreview ||
+              thinLineNearPreview ||
+              nearBias010Preview
             }
           />
         </View>
@@ -1498,14 +2053,59 @@ export default function ResultScreen() {
               running ||
               subjectLocalBusy ||
               subjectLocalAlign ||
+              subjectLocalWide16Preview ||
               noTranslationPreview ||
               nearFallbackOffPreview ||
-              sharpFarAlignedPreview
+              sharpFarAlignedPreview ||
+              nearMaskExpandPreview ||
+              subjectInteriorNearPreview ||
+              thinLineNearPreview ||
+              nearBias010Preview
             }
           />
         </View>
         {sharpWindowPreview && !subjectLocalAlign && !noTranslationPreview && !nearFallbackOffPreview ? (
           <Text style={styles.hintProbe}>合成タブ: 鮮鋭度窓半径3でマスク輪郭を再生成して再ブレンド</Text>
+        ) : null}
+
+        <View style={styles.switchRow}>
+          <Text style={styles.switchLabel}>
+            nearBias 0.10（診断）
+            {nearBias010Busy ? '（再ブレンド中…）' : '（0.02→0.10・混合帯NEAR寄せ）'}
+          </Text>
+          <Switch
+            value={nearBias010Preview}
+            onValueChange={setNearBias010Preview}
+            disabled={
+              !result ||
+              nearBias010Busy ||
+              running ||
+              subjectLocalBusy ||
+              subjectLocalAlign ||
+              subjectLocalWide16Preview ||
+              noTranslationPreview ||
+              nearFallbackOffPreview ||
+              sharpWindowPreview ||
+              sharpFarAlignedPreview ||
+              nearMaskExpandPreview ||
+              subjectInteriorNearPreview ||
+              thinLineNearPreview
+            }
+          />
+        </View>
+        {nearBias010Preview &&
+        !subjectLocalAlign &&
+        !subjectLocalWide16Preview &&
+        !noTranslationPreview &&
+        !nearFallbackOffPreview &&
+        !sharpWindowPreview &&
+        !sharpFarAlignedPreview &&
+        !nearMaskExpandPreview &&
+        !subjectInteriorNearPreview &&
+        !thinLineNearPreview ? (
+          <Text style={styles.hintProbe}>
+            合成タブ: nearBias のみ 0.10 にしてマスク再生成・再ブレンド（他不変・5枚出力 nearBias010）
+          </Text>
         ) : null}
 
         <View style={styles.switchRow}>
@@ -1521,20 +2121,150 @@ export default function ResultScreen() {
               sharpFarAlignedBusy ||
               running ||
               subjectLocalBusy ||
-              subjectLocalAlign ||
-              noTranslationPreview ||
-              nearFallbackOffPreview ||
-              sharpWindowPreview
+      subjectLocalAlign ||
+      subjectLocalWide16Preview ||
+      noTranslationPreview ||
+      nearFallbackOffPreview ||
+      sharpWindowPreview ||
+              nearMaskExpandPreview ||
+              subjectInteriorNearPreview ||
+              thinLineNearPreview ||
+              nearBias010Preview
             }
           />
         </View>
         {sharpFarAlignedPreview &&
         !subjectLocalAlign &&
+        !subjectLocalWide16Preview &&
         !noTranslationPreview &&
         !nearFallbackOffPreview &&
-        !sharpWindowPreview ? (
+        !sharpWindowPreview &&
+        !nearMaskExpandPreview &&
+        !subjectInteriorNearPreview &&
+        !thinLineNearPreview ? (
           <Text style={styles.hintProbe}>
             合成タブ: alignOffset・拡大率・平行移動後の FAR から鮮鋭度を計算してマスク再生成
+          </Text>
+        ) : null}
+
+        <View style={styles.switchRow}>
+          <Text style={styles.switchLabel}>
+            NEAR側マスクを外側へ拡大
+            {nearMaskExpandBusy ? '（再ブレンド中…）' : '（NEAR=1を半径2px max・診断）'}
+          </Text>
+          <Switch
+            value={nearMaskExpandPreview}
+            onValueChange={setNearMaskExpandPreview}
+            disabled={
+              !result ||
+              nearMaskExpandBusy ||
+              running ||
+              subjectLocalBusy ||
+      subjectLocalAlign ||
+      subjectLocalWide16Preview ||
+      noTranslationPreview ||
+      nearFallbackOffPreview ||
+      sharpWindowPreview ||
+              sharpFarAlignedPreview ||
+              subjectInteriorNearPreview ||
+              thinLineNearPreview ||
+              nearBias010Preview
+            }
+          />
+        </View>
+        {nearMaskExpandPreview &&
+        !subjectLocalAlign &&
+        !subjectLocalWide16Preview &&
+        !noTranslationPreview &&
+        !nearFallbackOffPreview &&
+        !sharpWindowPreview &&
+        !sharpFarAlignedPreview &&
+        !subjectInteriorNearPreview &&
+        !thinLineNearPreview ? (
+          <Text style={styles.hintProbe}>
+            合成タブ: マスク再生成のあと（ぼかし・穴埋め・closing後）NEAR=1を半径2で外へ広げて再ブレンド
+          </Text>
+        ) : null}
+
+        <View style={styles.switchRow}>
+          <Text style={styles.switchLabel}>
+            被写体内部はNEAR固定
+            {subjectInteriorNearBusy
+              ? '（再ブレンド中…）'
+              : '（R≥0.9成分の穴埋め→max・診断）'}
+          </Text>
+          <Switch
+            value={subjectInteriorNearPreview}
+            onValueChange={setSubjectInteriorNearPreview}
+            disabled={
+              !result ||
+              subjectInteriorNearBusy ||
+              running ||
+              subjectLocalBusy ||
+      subjectLocalAlign ||
+      subjectLocalWide16Preview ||
+      noTranslationPreview ||
+      nearFallbackOffPreview ||
+      sharpWindowPreview ||
+              sharpFarAlignedPreview ||
+              nearMaskExpandPreview ||
+              thinLineNearPreview ||
+              nearBias010Preview
+            }
+          />
+        </View>
+        {subjectInteriorNearPreview &&
+        !subjectLocalAlign &&
+        !subjectLocalWide16Preview &&
+        !noTranslationPreview &&
+        !nearFallbackOffPreview &&
+        !sharpWindowPreview &&
+        !sharpFarAlignedPreview &&
+        !nearMaskExpandPreview &&
+        !thinLineNearPreview ? (
+          <Text style={styles.hintProbe}>
+            合成タブ: 再生成マスク上の被写体連結成分を穴埋めし NEAR=1 と max して再ブレンド
+          </Text>
+        ) : null}
+
+        <View style={styles.switchRow}>
+          <Text style={styles.switchLabel}>
+            細線をNEAR化
+            {thinLineNearBusy
+              ? '（再ブレンド中…）'
+              : '（R<0.5の100px以下島→NEAR=1・診断）'}
+          </Text>
+          <Switch
+            value={thinLineNearPreview}
+            onValueChange={setThinLineNearPreview}
+            disabled={
+              !result ||
+              thinLineNearBusy ||
+              running ||
+              subjectLocalBusy ||
+      subjectLocalAlign ||
+      subjectLocalWide16Preview ||
+      noTranslationPreview ||
+      nearFallbackOffPreview ||
+      sharpWindowPreview ||
+              sharpFarAlignedPreview ||
+              nearMaskExpandPreview ||
+              subjectInteriorNearPreview ||
+              nearBias010Preview
+            }
+          />
+        </View>
+        {thinLineNearPreview &&
+        !subjectLocalAlign &&
+        !subjectLocalWide16Preview &&
+        !noTranslationPreview &&
+        !nearFallbackOffPreview &&
+        !sharpWindowPreview &&
+        !sharpFarAlignedPreview &&
+        !nearMaskExpandPreview &&
+        !subjectInteriorNearPreview ? (
+          <Text style={styles.hintProbe}>
+            合成タブ: マスク再生成（ぼかし・穴埋め・closing後）に小さなFAR島をNEAR=1化して再ブレンド
           </Text>
         ) : null}
 
@@ -1679,21 +2409,57 @@ export default function ResultScreen() {
           <PrimaryButton
             label="比較（連結 4）"
             onPress={() => void runOverrideCompare()}
-            disabled={running || compareRunning || legacyCompareRunning || !nearUri || !farUri}
+            disabled={
+              running ||
+              compareRunning ||
+              legacyCompareRunning ||
+              sharpFarFuseCompareRunning ||
+              !nearUri ||
+              !farUri
+            }
             style={[styles.compareBtn, { backgroundColor: '#3a4a3a' }]}
           />
           <PrimaryButton
             label="旧設定比較"
             onPress={() => void runLegacyCompare()}
-            disabled={running || compareRunning || legacyCompareRunning || !nearUri || !farUri}
+            disabled={
+              running ||
+              compareRunning ||
+              legacyCompareRunning ||
+              sharpFarFuseCompareRunning ||
+              !nearUri ||
+              !farUri
+            }
             style={[styles.compareBtn, { backgroundColor: '#4a3a4a' }]}
           />
         </View>
+        <PrimaryButton
+          label="FAR鮮鋭度 比較(本番OFF/ON)"
+          onPress={() => void runSharpFarFuseCompare()}
+          disabled={
+            running ||
+            compareRunning ||
+            legacyCompareRunning ||
+            sharpFarFuseCompareRunning ||
+            saveBusy ||
+            !nearUri ||
+            !farUri
+          }
+          style={{ marginTop: 8, backgroundColor: '#3a3a4a' }}
+        />
         {compareRunning && compareProgress ? (
           <Text style={styles.hintProbe}>{compareProgress}</Text>
         ) : null}
         {legacyCompareRunning && legacyCompareProgress ? (
           <Text style={styles.hintProbe}>{legacyCompareProgress}</Text>
+        ) : null}
+        {sharpFarFuseCompareRunning && sharpFarFuseCompareProgress ? (
+          <Text style={styles.hintProbe}>{sharpFarFuseCompareProgress}</Text>
+        ) : null}
+        {sharpFarFuseCompareReport ? (
+          <Text selectable style={[styles.hintProbe, { marginTop: 8 }]}>
+            {sharpFarFuseCompareReport}
+          </Text>
         ) : null}
         {compareCells && nearUri && farUri ? (
           <MaskOverrideCompareGrid
@@ -1772,6 +2538,7 @@ export default function ResultScreen() {
             setPointSampleBusy(false);
             setCompareRunning(false);
             setLegacyCompareRunning(false);
+            setSharpFarFuseCompareRunning(false);
             setSubjectLocalBusy(false);
             setSubjectLocalAlign(false);
             router.replace(source.from === 'capture' ? '/capture' : '/import');
@@ -1793,10 +2560,13 @@ export default function ResultScreen() {
             diagScreenshotBusy ||
             diagFiveBusy ||
             compareRunning ||
-            legacyCompareRunning)
+            legacyCompareRunning ||
+            sharpFarFuseCompareRunning)
         }
         message={
-          legacyCompareProgress
+          sharpFarFuseCompareProgress
+            ? sharpFarFuseCompareProgress
+            : legacyCompareProgress
             ? legacyCompareProgress
             : compareProgress
               ? compareProgress

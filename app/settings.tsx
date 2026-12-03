@@ -208,6 +208,11 @@ export default function SettingsScreen() {
           />
         </View>
         <Row
+          label="FAR鮮鋭度を合わせ後から作る(本番)"
+          value={fusion.sharpFarAfterAlign}
+          onChange={(v) => patchFusion({ sharpFarAfterAlign: v })}
+        />
+        <Row
           label="拡大率×平行移動を診断（重い）"
           value={s.scaleJointSearch}
           onChange={(v) => patch({ scaleJointSearch: v })}

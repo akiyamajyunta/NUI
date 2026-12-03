@@ -51,7 +51,13 @@ export async function rerenderMaskForDiagnostic(
   let sharpFar: SkImage;
   if (opts.sharpFarAfterAlign) {
     sharpNear = buildSharpnessMap(nearWork, radius);
-    const farAligned = warpFarToNearWorkGrid(farWork, workW, workH, result);
+    const farAligned = warpFarToNearWorkGrid(farWork, workW, workH, {
+      width: result.width,
+      height: result.height,
+      alignOffset: result.alignOffset,
+      scaleCorrection: result.scaleCorrection,
+      postScaleTranslation: result.postScaleTranslation,
+    });
     sharpFar = buildSharpnessMap(farAligned, radius);
   } else if (opts.sharpWindowRadius != null) {
     sharpNear = buildSharpnessMap(nearWork, opts.sharpWindowRadius);

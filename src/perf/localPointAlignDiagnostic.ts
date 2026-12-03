@@ -11,6 +11,7 @@ import type {
   LocalPointAlignDiagnostic,
   LocalPointAlignSample,
 } from '@/perf/localPointAlignDiag';
+import { pickSubjectLocalResidualUsingWideWhenStuck } from '@/perf/subjectLocalResidualPick';
 import type { FusionResult, NormalizedPoint } from '@/types';
 
 export type { LocalPointAlignDiagnostic, LocalPointAlignSample } from '@/perf/localPointAlignDiag';
@@ -176,6 +177,51 @@ async function prepareGrayPair(
     globalDx: post?.applied ? post.appliedDx : 0,
     globalDy: post?.applied ? post.appliedDy : 0,
   };
+}
+
+/** 結果画面スイッチ用: ±8＋広±16。±8端張り付き時のみ広残差 */
+export async function measureSubjectLocalResidualWide16Preview(
+  nearUri: string,
+  farUri: string,
+  subjectPoint: NormalizedPoint,
+  result: FusionResult,
+): Promise<{ dx: number; dy: number; previewW: number; previewH: number; usedWide: boolean } | null> {
+  try {
+    const prep = await prepareGrayPair(nearUri, farUri, result);
+    if (!prep) return null;
+    const subject = await searchLocalResidual(
+      prep.grayNear,
+      prep.grayFar,
+      prep.w,
+      prep.h,
+      subjectPoint,
+      prep.appliedScale,
+      prep.globalDx,
+      prep.globalDy,
+      LOCAL_ALIGN_SEARCH_RANGE_PX,
+    );
+    const subjectWide = await searchLocalResidual(
+      prep.grayNear,
+      prep.grayFar,
+      prep.w,
+      prep.h,
+      subjectPoint,
+      prep.appliedScale,
+      prep.globalDx,
+      prep.globalDy,
+      LOCAL_ALIGN_SEARCH_RANGE_WIDE_PX,
+    );
+    const pick = pickSubjectLocalResidualUsingWideWhenStuck(subject, subjectWide);
+    return {
+      dx: pick.dx,
+      dy: pick.dy,
+      previewW: prep.w,
+      previewH: prep.h,
+      usedWide: pick.usedWide,
+    };
+  } catch {
+    return null;
+  }
 }
 
 /** 結果画面スイッチ用: 被写体点のみ ±8（背景・広探索なし） */

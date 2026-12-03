@@ -141,6 +141,11 @@ export type FusionParams = {
   scaleAdoptMax: number;
   /** 平行移動の NCC 改善がこれ未満なら適用しない。既定 0.003 */
   translationMinGain: number;
+  /**
+   * FAR 鮮鋭度を拡大率・平行移動後の作業解像度 FAR から生成（マスク全工程で同一マップ）。
+   * 既定 OFF（未ワープ FAR から生成）。
+   */
+  sharpFarAfterAlign: boolean;
   /** 連結上書き（被写体点・色差） */
   maskConnectedOverride: boolean;
   maskOverrideColorDist: number;

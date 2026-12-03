@@ -25,6 +25,10 @@ import { readRgbMeans, readGrayFromSkImage } from '@/imaging/imagePixels';
 import { computePsnr } from '@/perf/psnr';
 import { buildSharpnessMap, blurSingleChannel } from '@/fusion/sharpness';
 import {
+  type FarSharpAlignGeometry,
+  warpFarToNearWorkGrid,
+} from '@/fusion/diagnosticWarpFarForSharpness';
+import {
   boxBlurGray,
   estimateAppliedScale,
   finalizeScaleEstimate,
@@ -121,6 +125,17 @@ type MaskPostTimings = Pick<
   import('@/types').FusionTimings,
   'maskLowTextureFillMs' | 'maskHoleFillMs' | 'maskMorphCloseMs' | 'maskOverrideMs' | 'maskSilhouetteMs'
 >;
+
+function farWorkForSharpnessMap(
+  farWork: SkImage,
+  workW: number,
+  workH: number,
+  params: FusionParams,
+  geom: FarSharpAlignGeometry,
+): SkImage {
+  if (!params.sharpFarAfterAlign) return farWork;
+  return warpFarToNearWorkGrid(farWork, workW, workH, geom);
+}
 
 function renderMask(
   sharpNear: SkImage,
@@ -393,6 +408,15 @@ export async function fuse(
   const tSharp = performance.now();
   const workW = nearWork.width();
   const workH = nearWork.height();
+  const farSharpGeom: FarSharpAlignGeometry = {
+    width: outW,
+    height: outH,
+    alignOffset,
+    scaleCorrection,
+    postScaleTranslation,
+  };
+  const farForSharp = (far: SkImage) =>
+    farWorkForSharpnessMap(far, workW, workH, params, farSharpGeom);
   let sNear: SkImage | undefined;
   let sFar: SkImage | undefined;
   let mask: SkImage;
@@ -410,18 +434,18 @@ export async function fuse(
     mask = makeUniformMask(workW, workH, v);
     if (options.saveDebug) {
       sNear = buildSharpnessMap(nearWork, params.sharpWindowRadius);
-      sFar = buildSharpnessMap(farWork, params.sharpWindowRadius);
+      sFar = buildSharpnessMap(farForSharp(farWork), params.sharpWindowRadius);
     }
   } else if (options?.manualMask) {
     sNear = buildSharpnessMap(nearWork, params.sharpWindowRadius);
-    sFar = buildSharpnessMap(farWork, params.sharpWindowRadius);
+    sFar = buildSharpnessMap(farForSharp(farWork), params.sharpWindowRadius);
     mask = resizeSkImage(options.manualMask, workW, workH);
     if (params.maskBlurRadius > 0) {
       mask = blurSingleChannel(mask, params.maskBlurRadius);
     }
   } else {
     sNear = buildSharpnessMap(nearWork, params.sharpWindowRadius);
-    sFar = buildSharpnessMap(farWork, params.sharpWindowRadius);
+    sFar = buildSharpnessMap(farForSharp(farWork), params.sharpWindowRadius);
     const rendered = renderMask(
       sNear,
       sFar,

@@ -1,6 +1,11 @@
 import {
   reblendPreviewWithoutNearFallback,
   reblendPreviewWithoutTranslation,
+  reblendPreviewWithNearBias010,
+  reblendPreviewWithNearMaskExpand,
+  reblendPreviewWithSubjectInteriorNear,
+  reblendPreviewWithSubjectLocalWide16,
+  reblendPreviewWithThinLineNear,
   reblendPreviewWithSharpFarAligned,
   reblendPreviewWithSharpWindowRadius,
   reblendPreviewWithSubjectLocal,
@@ -95,8 +100,31 @@ export async function resolveFiveShotPreviewUri(
   if (spec.sharpWindowRadius != null) {
     return reblendPreviewWithSharpWindowRadius(result, params, spec.sharpWindowRadius, nearPoint);
   }
+  if (spec.nearBias010) {
+    return reblendPreviewWithNearBias010(result, params, nearPoint);
+  }
   if (spec.sharpFarAligned) {
     return reblendPreviewWithSharpFarAligned(result, params, nearPoint);
+  }
+  if (spec.nearMaskExpand) {
+    return reblendPreviewWithNearMaskExpand(result, params, nearPoint);
+  }
+  if (spec.subjectInteriorNear) {
+    return reblendPreviewWithSubjectInteriorNear(result, params, nearPoint);
+  }
+  if (spec.thinLineNear) {
+    return reblendPreviewWithThinLineNear(result, params, nearPoint);
+  }
+  if (spec.subjectLocalWide16) {
+    const uri = await reblendPreviewWithSubjectLocalWide16(
+      nearUri,
+      farUri,
+      result,
+      params,
+      nearPoint,
+      spec.noTranslationPreview,
+    );
+    return uri ?? result.imageUri;
   }
   if (spec.subjectLocalAlign) {
     const measured = await measureSubjectLocalResidualOnly(nearUri, farUri, nearPoint, result);
