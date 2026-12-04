@@ -615,7 +615,7 @@ export default function ResultScreen() {
       } catch (e) {
         if (alive) {
           setSharpFarAlignedPreview(false);
-          setNotice(e instanceof Error ? e.message : 'FAR鮮鋭度合わせ後プレビューに失敗しました');
+          setNotice(e instanceof Error ? e.message : 'sharpFarAfterAlign OFF比較に失敗しました');
         }
       } finally {
         if (alive) setSharpFarAlignedBusy(false);
@@ -1691,7 +1691,11 @@ export default function ResultScreen() {
       });
       await Clipboard.setStringAsync(outcome.clipboardText);
       setCaptureDataCollectReport(outcome.clipboardText);
-      setNotice('撮影データ収集: シート2枚保存・クリップボードにコピーしました（設定未変更）');
+      setNotice(
+        outcome.sheet3Uri
+          ? '撮影データ収集: シート3枚と解像度比較クロップを保存・クリップボードにコピーしました（設定未変更）'
+          : '撮影データ収集: シート2枚を保存。解像度比較は失敗（クリップボードに理由）',
+      );
     } catch (e) {
       setNotice(e instanceof Error ? e.message : '撮影データ収集に失敗しました');
     } finally {
@@ -2201,8 +2205,8 @@ export default function ResultScreen() {
 
         <View style={styles.switchRow}>
           <Text style={styles.switchLabel}>
-            鮮鋭度FAR合わせ後
-            {sharpFarAlignedBusy ? '（再ブレンド中…）' : '（合成と同じ幾何でFAR鮮鋭度→マスク）'}
+            sharpFarAfterAlign を OFF で比較
+            {sharpFarAlignedBusy ? '（再ブレンド中…）' : '（旧既定・未ワープFAR鮮鋭度）'}
           </Text>
           <Switch
             value={sharpFarAlignedPreview}
@@ -2234,7 +2238,26 @@ export default function ResultScreen() {
         !subjectInteriorNearPreview &&
         !thinLineNearPreview ? (
           <Text style={styles.hintProbe}>
-            合成タブ: alignOffset・拡大率・平行移動後の FAR から鮮鋭度を計算してマスク再生成
+            合成タブ: 本番(ON)に対し、合わせ前の FAR 鮮鋭度でマスクを作り直して再ブレンド
+          </Text>
+        ) : null}
+
+        <View style={styles.switchRow}>
+          <Text style={styles.switchLabel}>
+            maskBlur を解像度比で換算（保存フルのみ実験）
+            {params.maskBlurScaleByRes
+              ? ` sigma×${(params.workLongSide / Math.max(result?.width ?? 1, result?.height ?? 1)).toFixed(3)}`
+              : '（OFF）'}
+          </Text>
+          <Switch
+            value={params.maskBlurScaleByRes}
+            onValueChange={(v) => patch({ maskBlurScaleByRes: v })}
+            disabled={running || captureDataCollectRunning}
+          />
+        </View>
+        {params.maskBlurScaleByRes ? (
+          <Text style={styles.hintProbe}>
+            作業マスクぼかし: sigma_work = maskBlur × (作業長辺/出力長辺)。プレビュー長辺1024では変化なし。保存・撮影データ収集シート3列4を参照
           </Text>
         ) : null}
 

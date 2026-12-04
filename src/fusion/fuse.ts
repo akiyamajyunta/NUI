@@ -62,6 +62,7 @@ import { applyMaskOverride } from '@/fusion/maskOverride';
 import { applyMaskSilhouetteInterior } from '@/fusion/maskSilhouette';
 import { renderMaskThroughFill } from '@/fusion/maskRenderStages';
 import { blendImages } from '@/fusion/blendPass';
+import { effectiveMaskBlurRadius } from '@/fusion/maskBlurScale';
 import {
   DEFAULT_MASK_POST_PROCESS_STAGE,
   maskPostProcessForStage,
@@ -144,12 +145,15 @@ function renderMask(
   farWork: SkImage,
   params: FusionParams,
   maskRuntime: MaskPostProcessRuntime,
+  outputWidth: number,
+  outputHeight: number,
   subjectPoint?: NormalizedPoint,
 ): {
   mask: SkImage;
   post: MaskPostTimings;
   override: MaskOverrideReport | null;
   silhouette: MaskSilhouetteReport | null;
+  maskBlurSigmaWork: number | null;
 } {
   const post: MaskPostTimings = {
     maskLowTextureFillMs: 0,
@@ -192,8 +196,9 @@ function renderMask(
     post.maskSilhouetteMs = sil.report.ms;
   }
 
-  if (params.maskBlurRadius > 0) {
-    mask = blurSingleChannel(mask, params.maskBlurRadius);
+  const maskBlurSigmaWork = effectiveMaskBlurRadius(params, outputWidth, outputHeight);
+  if (maskBlurSigmaWork > 0) {
+    mask = blurSingleChannel(mask, maskBlurSigmaWork);
   }
   if (maskRuntime.holeFillEnabled) {
     const tHole = performance.now();
@@ -205,7 +210,7 @@ function renderMask(
     mask = morphCloseMask(mask);
     post.maskMorphCloseMs = performance.now() - tClose;
   }
-  return { mask, post, override, silhouette };
+  return { mask, post, override, silhouette, maskBlurSigmaWork: maskBlurSigmaWork > 0 ? maskBlurSigmaWork : null };
 }
 
 function grayPairAtLongSide(
@@ -429,6 +434,7 @@ export async function fuse(
   };
   let maskOverride: MaskOverrideReport | null = null;
   let maskSilhouette: MaskSilhouetteReport | null = null;
+  let maskBlurSigmaWork: number | null = null;
   if (options?.forceMask) {
     const v = options.forceMask === 'near' ? 1 : 0;
     mask = makeUniformMask(workW, workH, v);
@@ -440,8 +446,10 @@ export async function fuse(
     sNear = buildSharpnessMap(nearWork, params.sharpWindowRadius);
     sFar = buildSharpnessMap(farForSharp(farWork), params.sharpWindowRadius);
     mask = resizeSkImage(options.manualMask, workW, workH);
-    if (params.maskBlurRadius > 0) {
-      mask = blurSingleChannel(mask, params.maskBlurRadius);
+    const manualBlur = effectiveMaskBlurRadius(params, outW, outH);
+    if (manualBlur > 0) {
+      mask = blurSingleChannel(mask, manualBlur);
+      maskBlurSigmaWork = manualBlur;
     }
   } else {
     sNear = buildSharpnessMap(nearWork, params.sharpWindowRadius);
@@ -453,12 +461,15 @@ export async function fuse(
       farWork,
       params,
       maskPostProcess,
+      outW,
+      outH,
       options?.subjectPoint,
     );
     mask = rendered.mask;
     maskPost = rendered.post;
     maskOverride = rendered.override;
     maskSilhouette = rendered.silhouette;
+    maskBlurSigmaWork = rendered.maskBlurSigmaWork;
   }
   sharpnessMs = performance.now() - tSharp;
 
@@ -562,5 +573,6 @@ export async function fuse(
     maskPostProcess,
     maskOverride,
     maskSilhouette,
+    maskBlurSigmaWork,
   };
 }

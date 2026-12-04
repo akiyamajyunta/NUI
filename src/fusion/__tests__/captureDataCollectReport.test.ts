@@ -1,4 +1,7 @@
-import { formatCaptureDataCollectClipboard } from '@/fusion/captureDataCollectReport';
+import {
+  appendMaskRowOmissionsToClipboard,
+  formatCaptureDataCollectClipboard,
+} from '@/fusion/captureDataCollectReport';
 import type { CaptureCollectRunMeta } from '@/fusion/captureDataCollectReport';
 
 function stubRun(partial: Partial<CaptureCollectRunMeta>): CaptureCollectRunMeta {
@@ -94,9 +97,9 @@ describe('formatCaptureDataCollectClipboard', () => {
     const text = formatCaptureDataCollectClipboard(
       5,
       [
-        stubRun({ label: '列1 全OFF', column: 'allOff' }),
+        stubRun({ label: '列1 sharpFarAfterAlign=OFF(旧既定)', column: 'allOff' }),
         stubRun({
-          label: '列2 sharpFarAfterAlign ON',
+          label: '列2 sharpFarAfterAlign=ON(新既定)',
           column: 'sharpFarAfterAlignOn',
           sharpFarAfterAlign: true,
         }),
@@ -106,20 +109,35 @@ describe('formatCaptureDataCollectClipboard', () => {
           nearBias: 0.1,
         }),
       ],
-      [
-        { id: 'face', label: '顔窓', x: 1, y: 2, width: 10, height: 12 },
-        { id: 'rightEar', label: '右耳', x: 3, y: 4, width: 11, height: 13 },
-        { id: 'headPeriphery', label: '頭の外周', x: 5, y: 6, width: 12, height: 14 },
-      ],
+      [{ id: 'subject', label: '被写体点周辺', x: 1, y: 2, width: 10, height: 12 }],
+      [{ slot: '輪郭帯2', reason: '他領域と重複' }],
+      {
+        subjectBlendNearPixels: 4200,
+        subjectBlendNearPercent: 23.3,
+        contourCandidateCells: 12,
+        contourPickMode: 'near-subject',
+        contourModeSwitched: false,
+      },
     );
     expect(text).toContain('=== 撮影データ収集 ===');
     expect(text).toContain('#05');
     expect(text).toContain('平行移動適用=あり');
     expect(text).toContain('gain=0.00120');
     expect(text).toContain('被写体ずれ dx=1.50 dy=-2.00');
-    expect(text).toContain('右耳 x=3 y=4 w=11 h=13');
-    expect(text).toContain('頭の外周 x=5 y=6 w=12 h=14');
+    expect(text).toContain('被写体点周辺 x=1 y=2 w=10 h=12');
+    expect(text).toContain('領域取得失敗(輪郭帯2: 他領域と重複)');
+    expect(text).toContain('輪郭帯診断 被写体NEAR成分(R≥0.5)=4200px(23.3%) 境界帯候補格子=12 切替=なし(被写体NEAR)');
+    expect(text).toContain('【列1 sharpFarAfterAlign=OFF(旧既定)】');
+    expect(text).toContain('【列2 sharpFarAfterAlign=ON(新既定)】');
     expect(text).toContain('sharpFarAfterAlign=ON');
     expect(text).toContain('nearBias=0.100');
+  });
+
+  it('マスク行省略を追記', () => {
+    const base = formatCaptureDataCollectClipboard(1, [stubRun({})], [], [], null);
+    const out = appendMaskRowOmissionsToClipboard(base, [
+      { slot: '輪郭帯1', reason: '3列ともマスク未取得' },
+    ]);
+    expect(out).toContain('マスク行なし(輪郭帯1: 3列ともマスク未取得)');
   });
 });

@@ -139,7 +139,7 @@ export function buildCaptionLines(
     `${serial} ${m.tabLabel} | 連結上書き${sw(m.maskConnectedOverride)} シルエット${sw(m.maskSilhouetteEnabled)} ` +
     `局所補正${sw(m.subjectLocalAlign)} 被写体±16${sw(m.subjectLocalWide16Preview)} 平行移動なし${sw(m.noTranslationPreview)} NEARfbOFF${sw(m.nearFallbackOffPreview)}` +
     `${m.sharpWindowRadiusPreview != null ? ` 窓R${m.sharpWindowRadiusPreview}` : ''}` +
-    `${m.sharpFarAlignedPreview ? ' FAR鮮鋭度合わせ後ON' : ''}` +
+    `${m.sharpFarAlignedPreview ? ' FAR鮮鋭度合わせ後OFF比較' : ''}` +
     `${m.nearMaskExpandPreview ? ' NEAR拡大ON' : ''}` +
     `${m.subjectInteriorNearPreview ? ' 被写体内部NEARON' : ''}` +
     `${m.thinLineNearPreview ? ' 細線NEARON' : ''}` +

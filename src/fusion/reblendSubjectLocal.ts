@@ -155,7 +155,7 @@ export async function reblendPreviewWithSharpWindowRadius(
 
 export { DIAG_MASK_SHARP_WINDOW_RADIUS };
 
-/** 診断: FAR 鮮鋭度を位置合わせ後グリッドで計算しマスク再生成→再ブレンド */
+/** 診断: 本番(ON)に対し、未ワープ FAR の鮮鋭度でマスク再生成→再ブレンド */
 export async function reblendPreviewWithSharpFarAligned(
   result: FusionResult,
   params: FusionParams,
@@ -164,14 +164,14 @@ export async function reblendPreviewWithSharpFarAligned(
   const mask = await rerenderMaskForDiagnostic(
     result,
     params,
-    { sharpFarAfterAlign: true },
+    { sharpFarAfterAlign: false },
     subjectPoint,
   );
   if (!mask) return null;
   return reblendFusionPreview(result, params, {
     maskImage: mask,
     forceReblend: true,
-    cachePrefix: 'sharp-far-aligned-preview',
+    cachePrefix: 'sharp-far-align-off-preview',
   });
 }
 

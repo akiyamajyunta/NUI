@@ -1,6 +1,7 @@
 import {
   computeMaskSubjectComponentBBox,
   computeSubjectCropRect,
+  computeUpperFaceHalfCropRect,
   computeSubjectCropRectFromMaskAtPoint,
   findNearestSubjectSeedPixel,
   SUBJECT_CROP_LONG_SIDE,
@@ -26,6 +27,16 @@ describe('diagnosticSubjectCropCore', () => {
   it('フォールバック: 被写体点中心・長辺420', () => {
     const r = computeSubjectCropRect(2000, 1500, { x: 0.5, y: 0.45 });
     expect(r.height).toBeLessThanOrEqual(SUBJECT_CROP_LONG_SIDE + 1);
+  });
+
+  it('顔上半分: 被写体点を下端に上向き窓', () => {
+    const point = { x: 0.5, y: 0.55 };
+    const full = computeSubjectCropRect(1000, 800, point);
+    const upper = computeUpperFaceHalfCropRect(1000, 800, point);
+    expect(upper.width).toBe(full.width);
+    expect(upper.height).toBe(Math.round(full.height / 2));
+    expect(upper.y + upper.height).toBeGreaterThanOrEqual(Math.round(point.y * 800) - 1);
+    expect(upper.y + upper.height).toBeLessThanOrEqual(Math.round(point.y * 800) + 1);
   });
 
   it('R≥0.9 の連結成分のみ（0.5 の背景帯はつながない）', () => {

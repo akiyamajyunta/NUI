@@ -4,15 +4,18 @@ import {
   buildDiagnosticArtifactFilename,
   type DiagnosticScreenshotMeta,
 } from '@/imaging/diagnosticScreenshotCore';
-import { DIAG_NEAR_BIAS_PREVIEW } from '@/config/constants';
+import { DIAG_NEAR_BIAS_PREVIEW, PREVIEW_FUSION_LONG_SIDE } from '@/config/constants';
+import { buildResolutionCompareAssets } from '@/fusion/captureDataCollectResolutionPass';
 import {
   buildCaptureDataCollectSheet1,
   buildCaptureDataCollectSheet2,
 } from '@/fusion/captureDataCollectSheets';
 import {
+  appendMaskRowOmissionsToClipboard,
   formatCaptureDataCollectClipboard,
   type CaptureCollectRunMeta,
 } from '@/fusion/captureDataCollectReport';
+import { collectMaskRowOmissions } from '@/fusion/captureDataCollectSheets';
 import { planCaptureDataCollectRegions } from '@/fusion/captureDataCollectRegions';
 import { loadImage } from '@/imaging/loadImage';
 import { saveCacheUriToGallery } from '@/fusion/exportFullFusion';
@@ -47,12 +50,12 @@ const FUSE_VARIANTS: {
   params: (base: FusionParams) => FusionParams;
 }[] = [
   {
-    label: '列1 全OFF',
+    label: '列1 sharpFarAfterAlign=OFF(旧既定)',
     column: 'allOff',
     params: (base) => ({ ...base, sharpFarAfterAlign: false }),
   },
   {
-    label: '列2 sharpFarAfterAlign ON',
+    label: '列2 sharpFarAfterAlign=ON(新既定)',
     column: 'sharpFarAfterAlignOn',
     params: (base) => ({ ...base, sharpFarAfterAlign: true }),
   },
@@ -68,10 +71,13 @@ export async function runCaptureDataCollect(opts: RunCaptureDataCollectOpts): Pr
   runs: CaptureCollectRunMeta[];
   sheet1Uri: string;
   sheet2Uri: string;
+  sheet3Uri: string | null;
   clipboardText: string;
 }> {
   const fusedImages: import('@shopify/react-native-skia').SkImage[] = [];
   const maskImages: (import('@shopify/react-native-skia').SkImage | null)[] = [];
+  let sharpNearCol0: import('@shopify/react-native-skia').SkImage | null = null;
+  let sharpFarCol0: import('@shopify/react-native-skia').SkImage | null = null;
   const runs: CaptureCollectRunMeta[] = [];
   for (const variant of FUSE_VARIANTS) {
     opts.onProgress?.(`${variant.label} 合成中…`);
@@ -98,6 +104,22 @@ export async function runCaptureDataCollect(opts: RunCaptureDataCollectOpts): Pr
       }
     }
     maskImages.push(maskImg);
+    if (variant.column === 'allOff') {
+      if (result.debug?.sharpNearUri) {
+        try {
+          sharpNearCol0 = (await loadImage(result.debug.sharpNearUri)).image;
+        } catch {
+          sharpNearCol0 = null;
+        }
+      }
+      if (result.debug?.sharpFarUri) {
+        try {
+          sharpFarCol0 = (await loadImage(result.debug.sharpFarUri)).image;
+        } catch {
+          sharpFarCol0 = null;
+        }
+      }
+    }
     runs.push({
       column: variant.column,
       label: variant.label,
@@ -109,19 +131,116 @@ export async function runCaptureDataCollect(opts: RunCaptureDataCollectOpts): Pr
   const ref = fusedImages[0];
   if (!ref) throw new Error('撮影データ収集の合成画像がありません');
   opts.onProgress?.('比較シート作成…');
-  const regions = planCaptureDataCollectRegions(ref.width(), ref.height(), opts.subjectPoint);
+  const plan = planCaptureDataCollectRegions({
+    imgW: ref.width(),
+    imgH: ref.height(),
+    subjectPoint: opts.subjectPoint,
+    maskCol0: maskImages[0] ?? null,
+    sharpNearCol0,
+    sharpFarCol0,
+    fusedCol0: fusedImages[0]!,
+    fusedCol1: fusedImages[1]!,
+    fusedCol2: fusedImages[2]!,
+  });
   const sheet1 = buildCaptureDataCollectSheet1(fusedImages[0]!, fusedImages[1]!, fusedImages[2]!);
-  const sheet2 = buildCaptureDataCollectSheet2(fusedImages, maskImages, regions);
+  const sheet2 = buildCaptureDataCollectSheet2(fusedImages, maskImages, plan.regions);
   const tag1 = 'captureCollect_sheet1_3col';
   const tag2 = 'captureCollect_sheet2_3col';
   const [sheet1Uri, sheet2Uri] = await Promise.all([
     saveSheet(sheet1, opts.filenameMeta, opts.at, tag1),
     saveSheet(sheet2, opts.filenameMeta, opts.at, tag2),
   ]);
-  const clipboardText = formatCaptureDataCollectClipboard(
-    opts.filenameMeta.captureSerial,
-    runs,
-    regions,
+  const maskRowOmissions = collectMaskRowOmissions(plan.regions, maskImages);
+  let clipboardText = appendMaskRowOmissionsToClipboard(
+    formatCaptureDataCollectClipboard(
+      opts.filenameMeta.captureSerial,
+      runs,
+      plan.regions,
+      plan.failures,
+      plan.contourDiagnostics,
+    ),
+    maskRowOmissions,
   );
-  return { runs, sheet1Uri, sheet2Uri, clipboardText };
+
+  let sheet3Uri: string | null = null;
+  const resolutionLines: string[] = [];
+  try {
+    opts.onProgress?.('解像度比較 プレビュー合成…');
+    const prodParams = { ...opts.baseParams, sharpFarAfterAlign: true as const };
+    const fuseOpts = { ...opts.fuseOptions, saveDebug: true as const };
+    const previewFuse = await fuse(
+      opts.nearUri,
+      opts.farUri,
+      prodParams,
+      (stage) => opts.onProgress?.(`解像度比較 プレビュー ${stage}`),
+      PREVIEW_FUSION_LONG_SIDE,
+      fuseOpts,
+    );
+    opts.onProgress?.('解像度比較 フル合成…');
+    const fullFuse = await fuse(
+      opts.nearUri,
+      opts.farUri,
+      prodParams,
+      (stage) => opts.onProgress?.(`解像度比較 フル ${stage}`),
+      undefined,
+      fuseOpts,
+    );
+    opts.onProgress?.('解像度比較 フル maskBlurScaleByRes=ON…');
+    const fullBlurScaleParams = { ...prodParams, maskBlurScaleByRes: true as const };
+    const fullFuseMaskBlurScale = await fuse(
+      opts.nearUri,
+      opts.farUri,
+      fullBlurScaleParams,
+      (stage) => opts.onProgress?.(`解像度比較 フルぼかし換算 ${stage}`),
+      undefined,
+      fuseOpts,
+    );
+    const need = (uri: string | undefined, label: string) => {
+      if (!uri) throw new Error(`${label}なし`);
+      return loadImage(uri);
+    };
+    const [previewFused, previewMask, previewNear, previewFar, fullFused, fullMask, fullNear, fullFar, fullFusedBlurScale, fullMaskBlurScale] =
+      await Promise.all([
+        need(previewFuse.imageUri, 'プレビュー合成'),
+        need(previewFuse.debug?.maskUri, 'プレビューマスク'),
+        need(previewFuse.debug?.nearUri, 'プレビューNEAR'),
+        need(previewFuse.debug?.farUri, 'プレビューFAR'),
+        need(fullFuse.imageUri, 'フル合成'),
+        need(fullFuse.debug?.maskUri, 'フルマスク'),
+        need(fullFuse.debug?.nearUri, 'フルNEAR'),
+        need(fullFuse.debug?.farUri, 'フルFAR'),
+        need(fullFuseMaskBlurScale.imageUri, 'フルmaskBlurScale合成'),
+        need(fullFuseMaskBlurScale.debug?.maskUri, 'フルmaskBlurScaleマスク'),
+      ]);
+    const compare = buildResolutionCompareAssets({
+      previewFused: previewFused.image,
+      previewMask: previewMask.image,
+      previewNear: previewNear.image,
+      previewFar: previewFar.image,
+      previewResult: previewFuse,
+      fullFused: fullFused.image,
+      fullMask: fullMask.image,
+      fullNear: fullNear.image,
+      fullFar: fullFar.image,
+      fullResult: fullFuse,
+      fullFusedMaskBlurScale: fullFusedBlurScale.image,
+      fullMaskBlurScale: fullMaskBlurScale.image,
+      fullResultMaskBlurScale: fullFuseMaskBlurScale,
+      subjectPoint: opts.subjectPoint,
+    });
+    resolutionLines.push(...compare.lines);
+    if (compare.sheet) {
+      sheet3Uri = await saveSheet(compare.sheet, opts.filenameMeta, opts.at, 'captureCollect_sheet3_res');
+    }
+    for (const crop of compare.crops) {
+      await saveSheet(crop.image, opts.filenameMeta, opts.at, crop.tag);
+    }
+  } catch (e) {
+    const reason = e instanceof Error ? e.message : '解像度比較失敗';
+    resolutionLines.push('【解像度比較 sharpFarAfterAlign=ON】', `解像度比較失敗(${reason})`);
+  }
+  if (resolutionLines.length > 0) {
+    clipboardText = `${clipboardText}\n${resolutionLines.join('\n')}`;
+  }
+  return { runs, sheet1Uri, sheet2Uri, sheet3Uri, clipboardText };
 }

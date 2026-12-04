@@ -322,7 +322,7 @@ describe('formatDiagnosticReportShort', () => {
     expect(out).toContain('プリロード 利用');
     expect(out).toContain('マスク後処理');
     expect(out).toContain('穴埋め 3200ms');
-    expect(out).toContain('FAR鮮鋭度合わせ後 OFF');
+    expect(out).toContain('FAR鮮鋭度合わせ後 ON');
     expect(out).toContain('マスク後処理段階 C');
     expect(out).toContain('穴埋めOFF');
     expect(out).toContain('連結上書き 42ms');

@@ -4,6 +4,8 @@ import type { SubjectCropRect } from '@/imaging/diagnosticSubjectCropCore';
 import type { CaptureCollectRegion } from '@/fusion/captureDataCollectRegions';
 
 export const CAPTURE_COLLECT_SHEET_WIDTH = 1800;
+const SHEET3_COLS = 4;
+const COL_W_SHEET3 = CAPTURE_COLLECT_SHEET_WIDTH / SHEET3_COLS;
 const COL_W = CAPTURE_COLLECT_SHEET_WIDTH / 3;
 const ROW_GAP = 4;
 
@@ -50,7 +52,7 @@ function panelHeightsForImages(images: SkImage[], panelW: number): number {
   return maxH;
 }
 
-/** シート1: 3列（全OFF / sharpFarAfterAlign ON / nearBias0.10）全体 */
+/** シート1: 3列（sharpFarAfterAlign OFF旧既定 / ON新既定 / nearBias0.10）全体 */
 export function buildCaptureDataCollectSheet1(
   col0: SkImage,
   col1: SkImage,
@@ -86,7 +88,7 @@ function regionRowBlockHeight(fused: SkImage[], masks: (SkImage | null)[], panel
   return imgH + ROW_GAP + maskH;
 }
 
-/** シート2: 固定3領域×（合成3列＋マスク3列） */
+/** シート2: 固定領域行×（合成3列＋マスク3列） */
 export function buildCaptureDataCollectSheet2(
   fusedCols: SkImage[],
   maskCols: (SkImage | null)[],
@@ -132,4 +134,53 @@ export function buildCaptureDataCollectSheet2(
   const out = surface.makeImageSnapshot();
   surface.dispose();
   return out;
+}
+
+/** シート3: 解像度比較。各行はプレビュー / フル縮小 / フル等倍 / フルmaskBlurScaleByRes */
+export function buildCaptureDataCollectSheet3(rows: SkImage[][]): SkImage {
+  const usable = rows.filter((row) => row.length === SHEET3_COLS);
+  if (usable.length < 1) throw new Error('解像度比較シートの行がありません');
+  const blockHeights = usable.map((row) => panelHeightsForImages(row, COL_W_SHEET3));
+  const sectionGap = 6;
+  const totalH =
+    blockHeights.reduce((a, b) => a + b, 0) + sectionGap * Math.max(0, blockHeights.length - 1);
+  const surface = Skia.Surface.MakeOffscreen(CAPTURE_COLLECT_SHEET_WIDTH, totalH);
+  if (!surface) throw new Error('撮影データ収集シート3の作成に失敗しました');
+  const canvas = surface.getCanvas();
+  const bg = Skia.Paint();
+  bg.setColor(Skia.Color('#0a0a0a'));
+  canvas.drawRect(Skia.XYWHRect(0, 0, CAPTURE_COLLECT_SHEET_WIDTH, totalH), bg);
+  let y = 0;
+  for (let i = 0; i < usable.length; i += 1) {
+    const row = usable[i]!;
+    const panelH = blockHeights[i]!;
+    for (let c = 0; c < SHEET3_COLS; c += 1) {
+      drawIntoPanel(canvas, row[c]!, c * COL_W_SHEET3, y, COL_W_SHEET3, panelH);
+    }
+    y += panelH + (i < usable.length - 1 ? sectionGap : 0);
+  }
+  const out = surface.makeImageSnapshot();
+  surface.dispose();
+  return out;
+}
+
+/** シート2でマスク行を描かなかった領域 */
+export function collectMaskRowOmissions(
+  regions: CaptureCollectRegion[],
+  maskCols: (SkImage | null)[],
+): { slot: string; reason: string }[] {
+  const failures: { slot: string; reason: string }[] = [];
+  if (maskCols.every((m) => !m)) {
+    for (const r of regions) {
+      failures.push({ slot: r.label, reason: '3列ともマスク未取得' });
+    }
+    return failures;
+  }
+  const drawable = maskCols.filter((m): m is SkImage => m != null);
+  if (drawable.length === 0) {
+    for (const r of regions) {
+      failures.push({ slot: r.label, reason: 'マスク画像なし' });
+    }
+  }
+  return failures;
 }

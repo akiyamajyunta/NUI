@@ -100,8 +100,9 @@ export const DEFAULT_FUSION_PARAMS: FusionParams = {
   scaleAdoptMin: 1.0,
   scaleAdoptMax: 1.08,
   translationMinGain: 0.003,
-  /** FAR 鮮鋭度を合わせ後 FAR から作る（既定 OFF） */
-  sharpFarAfterAlign: false,
+  /** FAR 鮮鋭度を合わせ後 FAR から作る（既定 ON） */
+  sharpFarAfterAlign: true,
+  maskBlurScaleByRes: false,
   /** 被写体点連結・色差によるマスク上書き（アクスタ等） */
   maskConnectedOverride: false,
   /** 洪水塗り: NEAR 色許容（RGB 距離 0〜1） */

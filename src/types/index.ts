@@ -143,7 +143,7 @@ export type FusionParams = {
   translationMinGain: number;
   /**
    * FAR 鮮鋭度を拡大率・平行移動後の作業解像度 FAR から生成（マスク全工程で同一マップ）。
-   * 既定 OFF（未ワープ FAR から生成）。
+   * 既定 ON。OFF は未ワープ FAR から生成。
    */
   sharpFarAfterAlign: boolean;
   /** 連結上書き（被写体点・色差） */
@@ -154,6 +154,10 @@ export type FusionParams = {
   maskSilhouetteEnabled: boolean;
   maskSilhouetteCloseRadius: number;
   maskSilhouetteShrinkPx: number;
+  /**
+   * 実験: 作業マスクぼかしを 出力長辺 でスケール（sigma_work = maskBlur × 作業長辺/出力長辺）。既定 OFF。
+   */
+  maskBlurScaleByRes: boolean;
 };
 
 export type FloodRejectPct = import('@/fusion/floodFillDiag').FloodRejectPct;
@@ -320,6 +324,8 @@ export type FusionResult = {
   scaleCorrection?: ScaleCorrectionReport;
   postScaleTranslation?: PostScaleTranslationProbe | null;
   loadDetail?: FusionLoadDetail | null;
+  /** 実際に blurSingleChannel に渡した半径（maskBlurScale 換算後。ぼかし無しは null） */
+  maskBlurSigmaWork?: number | null;
 };
 
 export type SyntheticSession = {

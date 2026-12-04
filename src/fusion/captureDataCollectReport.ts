@@ -1,5 +1,9 @@
 import { formatCaptureSerialLabel } from '@/imaging/diagnosticScreenshotCore';
-import type { CaptureCollectRegion } from '@/fusion/captureDataCollectRegions';
+import type { ContourBandPickDiagnostics } from '@/fusion/captureDataCollectRegionCore';
+import type {
+  CaptureCollectRegion,
+  CaptureCollectRegionFailure,
+} from '@/fusion/captureDataCollectRegions';
 import type { FusionResult } from '@/types';
 
 export type CaptureCollectColumn = 'allOff' | 'sharpFarAfterAlignOn' | 'nearBias010';
@@ -76,12 +80,31 @@ export function formatCaptureDataCollectClipboard(
   captureSerial: number,
   runs: CaptureCollectRunMeta[],
   regions: CaptureCollectRegion[],
+  failures: CaptureCollectRegionFailure[] = [],
+  contourDiagnostics: ContourBandPickDiagnostics | null = null,
 ): string {
   const lines: string[] = ['=== 撮影データ収集 ===', `連番 ${formatCaptureSerialLabel(captureSerial)}`];
   for (const run of runs) {
     lines.push('');
     lines.push(...formatColumnBlock(run));
   }
+  if (contourDiagnostics) {
+    lines.push(
+      `輪郭帯診断 被写体NEAR成分(R≥0.5)=${contourDiagnostics.subjectBlendNearPixels}px(${contourDiagnostics.subjectBlendNearPercent.toFixed(1)}%) 境界帯候補格子=${contourDiagnostics.contourCandidateCells} 切替=${contourDiagnostics.contourModeSwitched ? 'あり(混合帯上位)' : 'なし(被写体NEAR)'}`,
+    );
+  }
   lines.push('', '【比較領域・出力座標】', ...regions.map(formatRegionLine));
+  for (const f of failures) {
+    lines.push(`領域取得失敗(${f.slot}: ${f.reason})`);
+  }
   return lines.join('\n');
+}
+
+export function appendMaskRowOmissionsToClipboard(
+  text: string,
+  maskRowOmissions: { slot: string; reason: string }[],
+): string {
+  if (maskRowOmissions.length < 1) return text;
+  const extra = maskRowOmissions.map((f) => `マスク行なし(${f.slot}: ${f.reason})`);
+  return `${text}\n${extra.join('\n')}`;
 }

@@ -250,6 +250,25 @@ export function computeSubjectCropRect(
   return { x, y, width: cropW, height: cropH };
 }
 
+/** 被写体点を下端とし、その上に窓を伸ばす顔上半分（目・眉・髪の生え際向け・収集/診断専用） */
+export function computeUpperFaceHalfCropRect(
+  imgW: number,
+  imgH: number,
+  point: NormalizedPoint,
+  longSide = SUBJECT_CROP_LONG_SIDE,
+): SubjectCropRect {
+  const full = computeSubjectCropRect(imgW, imgH, point, longSide);
+  const width = full.width;
+  const height = Math.max(1, Math.round(full.height / 2));
+  const cx = point.x * imgW;
+  const cy = point.y * imgH;
+  let x = Math.round(cx - width / 2);
+  let y = Math.round(cy - height);
+  x = Math.min(imgW - width, Math.max(0, x));
+  y = Math.min(imgH - height, Math.max(0, y));
+  return { x, y, width, height };
+}
+
 export function padAndClampSubjectBBox(
   bbox: SubjectCropRect,
   imgW: number,

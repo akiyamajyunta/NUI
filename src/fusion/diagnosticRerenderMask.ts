@@ -22,7 +22,11 @@ export type DiagnosticMaskRerenderOpts = {
   nearFallbackEnabled?: boolean;
   /** 指定時は debug 鮮鋭度マップを使わず当該半径で再計算 */
   sharpWindowRadius?: number;
-  /** FAR 鮮鋭度をブレンドと同じ幾何で合わせたあとに計算 */
+  /**
+   * true: ブレンドと同じ幾何で FAR 鮮鋭度を計算。
+   * false: 未ワープ FAR から計算（debug マップは使わない）。
+   * 未指定: 本番 fuse が保存した鮮鋭度マップを使う。
+   */
   sharpFarAfterAlign?: boolean;
 };
 
@@ -49,7 +53,7 @@ export async function rerenderMaskForDiagnostic(
     opts.sharpWindowRadius != null ? opts.sharpWindowRadius : params.sharpWindowRadius;
   let sharpNear: SkImage;
   let sharpFar: SkImage;
-  if (opts.sharpFarAfterAlign) {
+  if (opts.sharpFarAfterAlign === true) {
     sharpNear = buildSharpnessMap(nearWork, radius);
     const farAligned = warpFarToNearWorkGrid(farWork, workW, workH, {
       width: result.width,
@@ -59,6 +63,9 @@ export async function rerenderMaskForDiagnostic(
       postScaleTranslation: result.postScaleTranslation,
     });
     sharpFar = buildSharpnessMap(farAligned, radius);
+  } else if (opts.sharpFarAfterAlign === false) {
+    sharpNear = buildSharpnessMap(nearWork, radius);
+    sharpFar = buildSharpnessMap(farWork, radius);
   } else if (opts.sharpWindowRadius != null) {
     sharpNear = buildSharpnessMap(nearWork, opts.sharpWindowRadius);
     sharpFar = buildSharpnessMap(farWork, opts.sharpWindowRadius);
